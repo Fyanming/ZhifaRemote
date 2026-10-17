@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.Threading.Channels;
 using System.Windows.Threading;
 using ZhifaRemote.Models;
+using ZhifaRemote.Services.Cloud;
+using ZhifaRemote.Services.Udp;
 
 namespace ZhifaRemote.Services;
 
@@ -11,17 +13,17 @@ public sealed record RemoteWindowInfo(int ScreenWidth, int ScreenHeight, string 
 public sealed class MainController : IDisposable
 {
     private readonly Dispatcher _dispatcher;
-    private readonly RemoteServer _server = new();
+    private readonly CloudCoordinator _cloud;
     private readonly ScreenCaptureService _capture = new();
     private readonly AudioControlService _audioControl = new();
     private readonly AudioLoopbackService _audioLoopback = new();
     private readonly AudioPlaybackService _audioPlayback = new();
     private readonly PrivacyScreenService _privacyScreen = new();
     private readonly NotifyService _notify = new();
-    private readonly Dictionary<RemoteSession, FileTransferService> _sessionTransfers = new();
-    private readonly Dictionary<RemoteSession, SessionStreamSink> _streamSinks = new();
-    private readonly Channel<(RemoteClient Client, InputEvent Event)> _inputQueue =
-        Channel.CreateUnbounded<(RemoteClient, InputEvent)>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly Dictionary<PeerLink, FileTransferService> _sessionTransfers = new();
+    private readonly Dictionary<PeerLink, SessionStreamSink> _streamSinks = new();
+    private readonly Channel<(PeerLink Client, InputEvent Event)> _inputQueue =
+        Channel.CreateUnbounded<(PeerLink, InputEvent)>(new UnboundedChannelOptions { SingleReader = true });
     private readonly object _lock = new();
     private readonly object _latencyLock = new();
     private readonly object _inputLock = new();
@@ -30,7 +32,7 @@ public sealed class MainController : IDisposable
     private int _frameSeq;
     private Task _inputWorker = Task.CompletedTask;
 
-    private RemoteClient? _client;
+    private PeerLink? _client;
     private FileTransferService? _clientTransfer;
     private string? _savedDefaultDevice;
     private float _savedVolume = 1f;
@@ -53,15 +55,22 @@ public sealed class MainController : IDisposable
     public event Action<TransferItem>? TransferChanged;
     public event Action<int>? LatencyChanged;
 
-    public MainController(Dispatcher dispatcher)
+    public MainController(Dispatcher dispatcher, string serverUrl)
     {
         _dispatcher = dispatcher;
-        _server.SessionConnected += OnSessionConnected;
-        _server.SessionDisconnected += OnSessionDisconnected;
+        _cloud = new CloudCoordinator(serverUrl, new AccountService());
+        _cloud.Log += text => PostUi(() => Log?.Invoke(text));
+        _cloud.HostLinkEstablished += OnSessionConnected;
+        _cloud.HostLinkClosed += OnSessionDisconnected;
+        _cloud.GuestLinkEstablished += OnGuestEstablished;
+        _cloud.GuestLinkFailed += OnGuestFailed;
     }
 
-    public RemoteServer Server => _server;
-    public RemoteClient? Client => _client;
+    public CloudCoordinator Cloud => _cloud;
+    public AccountService Account => _cloud.Account;
+    public bool IsServerRunning => _cloud.IsRunning;
+    public int HostLinkCount => _cloud.HostLinks.Count;
+    public PeerLink? Client => _client;
     public ScreenCaptureService Capture => _capture;
     public AudioControlService AudioControl => _audioControl;
     public bool IsClientConnected => _clientConnected;
@@ -72,14 +81,18 @@ public sealed class MainController : IDisposable
     public int QualityIndex => _quality;
     public int Fps => _fps;
 
-    public async Task<bool> StartServerAsync(int port)
+    public async Task<bool> StartServerAsync()
     {
         try
         {
-            await _server.StartAsync(port);
+            if (!await _cloud.StartAsync())
+            {
+                PostUi(() => ServerStateChanged?.Invoke());
+                return false;
+            }
             PostUi(() =>
             {
-                Log?.Invoke($"被控端已监听 0.0.0.0:{_server.Port}");
+                Log?.Invoke("被控端服务已启动，同账号设备可直接连接");
                 ServerStateChanged?.Invoke();
             });
             return true;
@@ -93,54 +106,22 @@ public sealed class MainController : IDisposable
 
     public void StopServer()
     {
-        _server.Stop();
         _privacyScreen.StopBlackout();
         StopAudioState();
         _capture.Stop();
+        _ = _cloud.StopAsync();
         PostUi(() =>
         {
-            Log?.Invoke("被控端已停止监听");
+            Log?.Invoke("被控端服务已停止");
             ServerStateChanged?.Invoke();
         });
     }
 
-    public async Task<bool> ConnectAsync(string ip, int port)
+    /// <summary>向指定设备码发起远控；同账号设备无需链接密码。</summary>
+    public async Task<bool> ConnectToDeviceAsync(string deviceCode, string? linkPassword)
     {
-        try
-        {
-            Disconnect();
-            var client = new RemoteClient();
-            client.MessageReceived += OnClientMessage;
-            client.Disconnected += () => OnClientDisconnected(client);
-            _client = client;
-            _clientTransfer = new FileTransferService(
-                (type, payload) => client.SendAsync(type, payload),
-                RequestSavePath);
-            _clientTransfer.ItemChanged += item => PostUi(() => TransferChanged?.Invoke(item));
-            await client.ConnectAsync(ip, port);
-            await client.SendAsync(MsgType.ModeChange, Protocol.BuildModeChange(_controlMode));
-            await SendSettingsAsync();
-            await client.SendAsync(MsgType.PrivacyMode, Protocol.BuildBool(_privacyEnabled));
-            await client.SendAsync(MsgType.AudioMode, Protocol.BuildBool(_audioEnabled));
-            _clientConnected = true;
-            PostUi(() =>
-            {
-                Log?.Invoke($"已连接 {ip}:{port}");
-                ClientStateChanged?.Invoke();
-            });
-            return true;
-        }
-        catch (Exception ex)
-        {
-            _client = null;
-            _clientTransfer = null;
-            PostUi(() =>
-            {
-                Log?.Invoke($"连接失败: {ex.Message}");
-                ClientStateChanged?.Invoke();
-            });
-            return false;
-        }
+        Disconnect();
+        return await _cloud.ConnectAsync(deviceCode, linkPassword);
     }
 
     public void Disconnect()
@@ -152,7 +133,55 @@ public sealed class MainController : IDisposable
             _latencyMs = -1;
         }
         LatencyChanged?.Invoke(-1);
-        _client?.Disconnect();
+        _ = _cloud.DisconnectGuestAsync();
+    }
+
+    private async void OnGuestEstablished(PeerLink link)
+    {
+        try
+        {
+            _client = link;
+            link.MessageReceived += OnClientMessage;
+            _clientTransfer = new FileTransferService(
+                (type, payload) => link.SendAsync(type, payload),
+                RequestSavePath);
+            _clientTransfer.ItemChanged += item => PostUi(() => TransferChanged?.Invoke(item));
+            await link.SendAsync(MsgType.ModeChange, Protocol.BuildModeChange(_controlMode));
+            await SendSettingsAsync();
+            await link.SendAsync(MsgType.PrivacyMode, Protocol.BuildBool(_privacyEnabled));
+            await link.SendAsync(MsgType.AudioMode, Protocol.BuildBool(_audioEnabled));
+            _clientConnected = true;
+            PostUi(() =>
+            {
+                Log?.Invoke($"已连接 {link.PeerLabel}");
+                ClientStateChanged?.Invoke();
+            });
+        }
+        catch (Exception ex)
+        {
+            PostUi(() => Log?.Invoke($"远控通道初始化失败: {ex.Message}"));
+        }
+    }
+
+    private void OnGuestFailed(string reason)
+    {
+        var wasConnected = _clientConnected || _client is not null;
+        _clientConnected = false;
+        _client = null;
+        _clientTransfer?.AbortAll();
+        _clientTransfer = null;
+        if (wasConnected) _audioPlayback.Stop();
+        lock (_latencyLock)
+        {
+            _pingInFlight = false;
+            _latencyMs = -1;
+        }
+        LatencyChanged?.Invoke(-1);
+        PostUi(() =>
+        {
+            Log?.Invoke(reason);
+            ClientStateChanged?.Invoke();
+        });
     }
 
     public void SetControlMode(bool control)
@@ -203,7 +232,7 @@ public sealed class MainController : IDisposable
             return;
         }
 
-        var sessions = _server.GetSessions();
+        var sessions = _cloud.HostLinks;
         if (sessions.Count == 0)
         {
             PostUi(() => Log?.Invoke("当前没有可传输的对端"));
@@ -271,11 +300,11 @@ public sealed class MainController : IDisposable
         await _client.SendAsync(MsgType.SettingsChange, Protocol.BuildSettings(_quality, _fps));
     }
 
-    private async void OnSessionConnected(RemoteSession session)
+    private async void OnSessionConnected(PeerLink session)
     {
         try
         {
-            _notify.Show("远控提示", $"你已被 {session.RemoteIp} 远控");
+            _notify.Show("远控提示", $"你已被 {session.PeerLabel} 远控");
             _ = Task.Run(ApplyAudioState);
             ApplyPrivacyState();
 
@@ -306,12 +335,12 @@ public sealed class MainController : IDisposable
                 RequestSavePath);
             transfer.ItemChanged += item => PostUi(() => TransferChanged?.Invoke(item));
             _sessionTransfers[session] = transfer;
-            session.MessageReceived += OnSessionMessage;
-            session.Closed += OnSessionClosed;
+            session.MessageReceived += (type, payload) => OnSessionMessage(session, type, payload);
+            session.Closed += () => OnSessionClosed(session);
 
             PostUi(() =>
             {
-                Log?.Invoke($"远端 {session.RemoteIp} 已接入，远控画面与音频已就绪");
+                Log?.Invoke($"远端 {session.PeerLabel} 已接入，远控画面与音频已就绪");
                 ServerStateChanged?.Invoke();
             });
         }
@@ -321,7 +350,7 @@ public sealed class MainController : IDisposable
         }
     }
 
-    private void OnSessionDisconnected(RemoteSession session)
+    private void OnSessionDisconnected(PeerLink session)
     {
         lock (_lock)
         {
@@ -332,10 +361,8 @@ public sealed class MainController : IDisposable
                 _audioLoopback.AudioCaptured -= sink.AudioHandler;
             }
         }
-        session.MessageReceived -= OnSessionMessage;
-        session.Closed -= OnSessionClosed;
 
-        if (_server.GetSessions().Count == 0)
+        if (_cloud.HostLinks.Count == 0)
         {
             _capture.Stop();
             StopAudioState();
@@ -348,17 +375,17 @@ public sealed class MainController : IDisposable
         }
         PostUi(() =>
         {
-            Log?.Invoke($"远端 {session.RemoteIp} 已断开");
+            Log?.Invoke($"远端 {session.PeerLabel} 已断开");
             ServerStateChanged?.Invoke();
         });
     }
 
-    private void OnSessionClosed(RemoteSession session)
+    private void OnSessionClosed(PeerLink session)
     {
-        _server.RemoveSession(session);
+        _ = _cloud.RemoveHostLinkAsync(session);
     }
 
-    private async void OnSessionMessage(RemoteSession session, byte type, byte[] payload)
+    private async void OnSessionMessage(PeerLink session, byte type, byte[] payload)
     {
         try
         {
@@ -408,7 +435,7 @@ public sealed class MainController : IDisposable
             {
                 case MsgType.Hello:
                     var (width, height, host) = Protocol.ParseHello(payload);
-                    var peerIp = _client?.RemoteIp ?? "未知";
+                    var peerIp = _client?.PeerLabel ?? "未知";
                     PostUi(() => RemoteWindowRequested?.Invoke(new RemoteWindowInfo(width, height, host, peerIp)));
                     break;
                 case MsgType.ScreenFrame:
@@ -443,25 +470,6 @@ public sealed class MainController : IDisposable
         }
     }
 
-    private void OnClientDisconnected(RemoteClient client)
-    {
-        if (!ReferenceEquals(client, _client)) return;
-        _clientConnected = false;
-        lock (_latencyLock)
-        {
-            _pingInFlight = false;
-            _latencyMs = -1;
-        }
-        LatencyChanged?.Invoke(-1);
-        _clientTransfer?.AbortAll();
-        _audioPlayback.Stop();
-        PostUi(() =>
-        {
-            Log?.Invoke("远控连接已断开");
-            ClientStateChanged?.Invoke();
-        });
-    }
-
     private void InjectInput(InputEvent ev)
     {
         switch (ev.Kind)
@@ -494,7 +502,7 @@ public sealed class MainController : IDisposable
     {
         lock (_audioLock)
         {
-            var enabled = _server.GetSessions().Any(s => s.AudioEnabled);
+            var enabled = _cloud.HostLinks.Any(s => s.AudioEnabled);
             if (enabled)
             {
                 try
@@ -516,7 +524,7 @@ public sealed class MainController : IDisposable
 
     private void ApplyPrivacyState()
     {
-        var enabled = _server.GetSessions().Any(s => s.PrivacyEnabled);
+        var enabled = _cloud.HostLinks.Any(s => s.PrivacyEnabled);
         if (enabled)
         {
             _privacyScreen.StartBlackout();
@@ -527,14 +535,14 @@ public sealed class MainController : IDisposable
         }
     }
 
-    private void OnFrameCaptured(RemoteSession session, SessionStreamSink sink, byte[] jpeg, int width, int height)
+    private void OnFrameCaptured(PeerLink session, SessionStreamSink sink, byte[] jpeg, int width, int height)
     {
         if (Interlocked.CompareExchange(ref sink.FrameSending, 1, 0) != 0) return;
         _ = SendFrameAsync(session, sink, Interlocked.Increment(ref _frameSeq), width, height, jpeg);
     }
 
     private static async Task SendFrameAsync(
-        RemoteSession session, SessionStreamSink sink, int seq, int width, int height, byte[] jpeg)
+        PeerLink session, SessionStreamSink sink, int seq, int width, int height, byte[] jpeg)
     {
         try
         {
@@ -550,14 +558,14 @@ public sealed class MainController : IDisposable
     }
 
     private void OnAudioCaptured(
-        RemoteSession session, SessionStreamSink sink, byte[] pcm, int sampleRate, short channels)
+        PeerLink session, SessionStreamSink sink, byte[] pcm, int sampleRate, short channels)
     {
         if (Interlocked.CompareExchange(ref sink.AudioSending, 1, 0) != 0) return;
         _ = SendAudioAsync(session, sink, pcm, sampleRate, channels);
     }
 
     private static async Task SendAudioAsync(
-        RemoteSession session, SessionStreamSink sink, byte[] pcm, int sampleRate, short channels)
+        PeerLink session, SessionStreamSink sink, byte[] pcm, int sampleRate, short channels)
     {
         try
         {
@@ -669,7 +677,7 @@ public sealed class MainController : IDisposable
         _audioControl.Dispose();
         _capture.Dispose();
         _notify.Dispose();
-        _server.Dispose();
+        _cloud.Dispose();
     }
 
     private sealed class SessionStreamSink

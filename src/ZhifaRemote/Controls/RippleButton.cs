@@ -28,14 +28,20 @@ public class RippleButton : System.Windows.Controls.Button
     {
         if (Template?.FindName("PART_Root", this) is not FrameworkElement root) return;
         root.RenderTransformOrigin = new Point(0.5, 0.5);
-        root.RenderTransform = new TranslateTransform(0, 1);
-        var animation = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(100))
+        root.RenderTransform = new ScaleTransform(0.96, 0.96);
+        var storyboard = new Storyboard();
+        var scaleX = new DoubleAnimation(0.96, 1, TimeSpan.FromMilliseconds(190))
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
         };
-        var storyboard = new Storyboard();
-        Storyboard.SetTargetProperty(animation, new PropertyPath("(UIElement.RenderTransform).(TranslateTransform.Y)"));
-        storyboard.Children.Add(animation);
+        var scaleY = new DoubleAnimation(0.96, 1, TimeSpan.FromMilliseconds(190))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTargetProperty(scaleX, new PropertyPath("(UIElement.RenderTransform).(ScaleTransform.ScaleX)"));
+        Storyboard.SetTargetProperty(scaleY, new PropertyPath("(UIElement.RenderTransform).(ScaleTransform.ScaleY)"));
+        storyboard.Children.Add(scaleX);
+        storyboard.Children.Add(scaleY);
         storyboard.Completed += (_, _) => root.RenderTransform = null;
         storyboard.Begin(root);
     }

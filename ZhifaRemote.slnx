@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/ZhifaRemote/ZhifaRemote.csproj" />
+    <Project Path="src/PaperAxe.Server/PaperAxe.Server.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/ZhifaRemote.SmokeTest/ZhifaRemote.SmokeTest.csproj" />

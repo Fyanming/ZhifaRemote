@@ -106,8 +106,9 @@ public enum DynamicBackgroundKind
 
 public sealed class AppSettings
 {
+    public string ServerUrl { get; set; } = "http://p2p.laofei.top";
     public BackgroundMode BackgroundMode { get; set; }
-    public string StaticColorHex { get; set; } = "#EAF4FB";
+    public string StaticColorHex { get; set; } = "#F7F3EC";
     public string StaticImagePath { get; set; } = "";
     public DynamicBackgroundKind DynamicKind { get; set; } = DynamicBackgroundKind.Aurora;
     public string DynamicVideoPath { get; set; } = "";

@@ -10,7 +10,7 @@ public sealed class NotifyService : IDisposable
         {
             _icon = new System.Windows.Forms.NotifyIcon
             {
-                Text = "纸伐局域网远控",
+                Text = "纸伐远程",
                 Icon = LoadAppIcon(),
                 Visible = true
             };

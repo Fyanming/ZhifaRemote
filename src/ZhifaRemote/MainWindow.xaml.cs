@@ -1,8 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -11,6 +9,7 @@ using System.Windows.Media.Imaging;
 using ZhifaRemote.Controls;
 using ZhifaRemote.Models;
 using ZhifaRemote.Services;
+using ZhifaRemote.Services.Cloud;
 using OpenFileDialog = Microsoft.Win32.OpenFileDialog;
 using Color = System.Windows.Media.Color;
 using ColorConverter = System.Windows.Media.ColorConverter;
@@ -23,15 +22,16 @@ public partial class MainWindow : Window
     private readonly MainController _controller;
     private readonly ObservableCollection<string> _logs = new();
     private readonly ObservableCollection<TransferItem> _transfers = new();
+    private readonly ObservableCollection<RemoteDevice> _devices = new();
     private readonly Dictionary<int, TransferItem> _transferById = new();
     private readonly AppSettingsService _settingsService = new();
     private readonly Stopwatch _dynamicClock = new();
     private static readonly Color[] DynamicPalette =
     {
-        Color.FromRgb(0x10, 0x18, 0x21),
-        Color.FromRgb(0x45, 0xBF, 0xA5),
-        Color.FromRgb(0xFF, 0x7A, 0x59),
-        Color.FromRgb(0xEA, 0xF4, 0xFB)
+        Color.FromRgb(0xF7, 0xF4, 0xEF),
+        Color.FromRgb(0xE3, 0xD7, 0xC4),
+        Color.FromRgb(0xC9, 0xA9, 0x82),
+        Color.FromRgb(0xF2, 0xED, 0xE4)
     };
     private AppSettings _appSettings = new();
     private LinearGradientBrush? _dynamicBrush;
@@ -39,36 +39,45 @@ public partial class MainWindow : Window
     private bool _initialized;
     private bool _syncingBackgroundUi;
     private bool _lightStreamMode;
+    private bool _authenticating;
     private double _dynamicSpeed = 1;
 
     public MainWindow()
     {
-        _controller = new MainController(Dispatcher);
+        _appSettings = _settingsService.Load();
+        _controller = new MainController(Dispatcher, _appSettings.ServerUrl);
         InitializeComponent();
         LogList.ItemsSource = _logs;
         TransfersList.ItemsSource = _transfers;
+        DeviceList.ItemsSource = _devices;
         _controller.Log += AddLog;
         _controller.ServerStateChanged += UpdateServerStatus;
         _controller.ClientStateChanged += UpdateClientStatus;
         _controller.RemoteWindowRequested += CreateRemoteWindow;
         _controller.TransferChanged += OnTransferChanged;
+        _controller.Cloud.DevicesChanged += OnDevicesChanged;
+        _controller.Cloud.IncomingRequested += OnIncomingRequested;
+        _controller.Cloud.AuthExpired += OnAuthExpired;
         Loaded += OnLoaded;
         Closed += OnClosed;
         _initialized = true;
     }
 
-    private void OnLoaded(object sender, RoutedEventArgs e)
+    private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         MainFrame.SizeChanged += MainFrame_OnSizeChanged;
         UpdateMainFrameClip();
-        _appSettings = _settingsService.Load();
         SyncBackgroundUi();
         ApplyBackgroundSettings();
         PlayEntranceAnimation();
-        RefreshLocalIps();
         RefreshAudioStatus();
+        ServerUrlBox.Text = _appSettings.ServerUrl;
+        LoginDeviceBox.Text = _controller.Account.DeviceName;
+        LoginUserBox.Text = _controller.Account.Username ?? "";
+        UpdateAccountUi();
         UpdateServerStatus();
-        UpdateClientStatus();
+        UpdateDeviceHint();
+        await TryAutoLoginAsync();
     }
 
     private void PlayEntranceAnimation()
@@ -101,6 +110,264 @@ public partial class MainWindow : Window
             storyboard.Begin(card);
         }
     }
+
+    // ---------- 登录 / 注册 ----------
+
+    private async Task TryAutoLoginAsync()
+    {
+        if (!await _controller.Account.LoadAsync())
+        {
+            ShowLogin("登录后即可在任意网络下远控同账号设备");
+            return;
+        }
+        UpdateAccountUi();
+        LoginOverlay.Visibility = Visibility.Collapsed;
+        await _controller.StartServerAsync();
+        UpdateServerStatus();
+    }
+
+    private void ShowLogin(string message)
+    {
+        LoginStatusText.Text = message;
+        LoginOverlay.Visibility = Visibility.Visible;
+        SetAuthBusy(false);
+    }
+
+    private void SetAuthBusy(bool busy)
+    {
+        _authenticating = busy;
+        LoginButton.IsEnabled = !busy;
+        RegisterButton.IsEnabled = !busy;
+    }
+
+    private void UpdateAccountUi()
+    {
+        var signedIn = _controller.Account.IsSignedIn;
+        var name = _controller.Account.Username ?? "未登录";
+        var code = _controller.Account.DeviceCode ?? "";
+        AccountText.Text = signedIn ? $"{name} · {code}" : "未登录";
+        AccountNameText.Text = signedIn ? name : "未登录";
+        DeviceCodeText.Text = code.Length > 0 ? $"设备码 {code}" : "登录后自动分配设备码";
+        SignOutButton.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void LoginButton_Click(object sender, RoutedEventArgs e)
+        => await AuthenticateAsync(register: false);
+
+    private async void RegisterButton_Click(object sender, RoutedEventArgs e)
+        => await AuthenticateAsync(register: true);
+
+    private async Task AuthenticateAsync(bool register)
+    {
+        if (_authenticating) return;
+        var url = ServerUrlBox.Text.Trim();
+        var username = LoginUserBox.Text.Trim();
+        var password = LoginPasswordBox.Password;
+        var deviceName = LoginDeviceBox.Text.Trim();
+        if (url.Length == 0 || username.Length == 0 || password.Length == 0)
+        {
+            LoginStatusText.Text = "请填写服务端地址、用户名与密码";
+            return;
+        }
+        if (deviceName.Length == 0)
+        {
+            deviceName = Environment.MachineName;
+            LoginDeviceBox.Text = deviceName;
+        }
+
+        SetAuthBusy(true);
+        LoginStatusText.Text = register ? "正在注册并登录…" : "正在登录…";
+        try
+        {
+            _controller.Cloud.SetServerUrl(url);
+            var call = register
+                ? _controller.Cloud.RegisterAsync(username, password, deviceName, CancellationToken.None)
+                : _controller.Cloud.LoginAsync(username, password, deviceName, CancellationToken.None);
+            await call;
+
+            _appSettings.ServerUrl = _controller.Cloud.ServerUrl;
+            SaveSettings();
+            UpdateAccountUi();
+            LoginOverlay.Visibility = Visibility.Collapsed;
+            SetAuthBusy(false);
+            AddLog(register ? $"注册成功，欢迎 {username}" : $"{username} 已登录");
+
+            // 被控端服务随软件启动：登录成功即自动开启
+            await _controller.StartServerAsync();
+            UpdateServerStatus();
+        }
+        catch (CloudException ex)
+        {
+            LoginStatusText.Text = ex.Message;
+            SetAuthBusy(false);
+        }
+        catch (Exception ex)
+        {
+            LoginStatusText.Text = $"操作失败：{ex.Message}";
+            SetAuthBusy(false);
+        }
+    }
+
+    private void SignOutButton_Click(object sender, RoutedEventArgs e)
+    {
+        _controller.StopServer();
+        _controller.Cloud.SignOut();
+        _devices.Clear();
+        UpdateAccountUi();
+        UpdateServerStatus();
+        UpdateDeviceHint();
+        LoginPasswordBox.Clear();
+        ShowLogin("已退出登录");
+    }
+
+    private void OnAuthExpired()
+    {
+        PostUi(() =>
+        {
+            _controller.StopServer();
+            UpdateAccountUi();
+            UpdateServerStatus();
+            ShowLogin("登录状态已失效，请重新登录");
+        });
+    }
+
+    // ---------- 设备与连接 ----------
+
+    private void OnDevicesChanged(IReadOnlyList<RemoteDevice> devices)
+    {
+        PostUi(() =>
+        {
+            _devices.Clear();
+            foreach (var device in devices) _devices.Add(device);
+            UpdateDeviceHint();
+        });
+    }
+
+    private void UpdateDeviceHint()
+    {
+        var online = _devices.Count(d => d.Online && !d.Self);
+        DeviceListHintText.Text = _devices.Count == 0
+            ? "登录后自动加载同账号设备"
+            : online == 0 ? "同账号设备均离线" : $"{online} 台设备在线，双击即可远控";
+    }
+
+    private void OnIncomingRequested(IncomingRequest request)
+        => PostUi(() => AddLog($"{request.FromName} 正在接入本机"));
+
+    private async void RefreshDeviceButton_Click(object sender, RoutedEventArgs e)
+        => await _controller.Cloud.RefreshDevicesAsync();
+
+    private async void DeviceConnectButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is RippleButton { Tag: string deviceCode }) await ConnectDeviceAsync(deviceCode);
+    }
+
+    private async void DeviceList_OnMouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (DeviceList.SelectedItem is RemoteDevice device) await ConnectDeviceAsync(device.DeviceCode);
+    }
+
+    private async Task ConnectDeviceAsync(string deviceCode)
+    {
+        var target = _devices.FirstOrDefault(d => d.DeviceCode == deviceCode);
+        if (target is { Self: true })
+        {
+            AddLog("无需远控本机");
+            return;
+        }
+        if (target is { Online: false })
+        {
+            AddLog($"{target.Name} 当前离线");
+            return;
+        }
+        if (!_controller.IsServerRunning)
+        {
+            AddLog("请先启动被控端服务或等待信令就绪");
+            return;
+        }
+        // 同账号设备免链接密码，由服务端在会话内直接放行
+        await _controller.ConnectToDeviceAsync(deviceCode, null);
+        UpdateClientStatus();
+    }
+
+    private async void SaveLinkPasswordButton_Click(object sender, RoutedEventArgs e)
+        => await _controller.Cloud.SetLinkPasswordAsync(LinkPasswordBox.Text.Trim());
+
+    private async void StartHostButton_Click(object sender, RoutedEventArgs e)
+    {
+        await _controller.StartServerAsync();
+        UpdateServerStatus();
+    }
+
+    private void StopHostButton_Click(object sender, RoutedEventArgs e)
+    {
+        _controller.StopServer();
+        UpdateServerStatus();
+    }
+
+    private void UpdateServerStatus()
+    {
+        var running = _controller.IsServerRunning;
+        var count = _controller.HostLinkCount;
+        StartHostButton.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
+        StopHostButton.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        HostStateText.Text = running
+            ? count > 0
+                ? $"被控端已就绪，{count} 台设备正在远控本机"
+                : "被控端已就绪，本机可被同账号设备直接远控"
+            : "被控端未启动，启动后本机可被同账号设备远控";
+        ConnectionDot.Fill = running
+            ? (SolidColorBrush)FindResource("MintBrush")
+            : (SolidColorBrush)FindResource("MutedBrush");
+        ConnectionStateText.Text = !_controller.Account.IsSignedIn
+            ? "待登录"
+            : running ? count > 0 ? $"{count} 台远控中" : "被控中" : "未启动";
+    }
+
+    private void UpdateClientStatus()
+    {
+        var connected = _controller.IsClientConnected;
+        ClientStateText.Text = connected && _controller.Client is { } link
+            ? $"正在远控 {link.PeerLabel}（{(link.IsDirect ? "P2P 直连" : "服务端中继")}）"
+            : "连接状态：空闲";
+        if (!connected && _remoteWindow is not null)
+        {
+            _remoteWindow.Close();
+            _remoteWindow = null;
+        }
+    }
+
+    private void CreateRemoteWindow(RemoteWindowInfo info)
+    {
+        if (_remoteWindow is not null)
+        {
+            _remoteWindow.Close();
+        }
+        _remoteWindow = new RemoteWindow(_controller, info);
+        _remoteWindow.Closed += (_, _) => _remoteWindow = null;
+        _remoteWindow.Show();
+    }
+
+    private void OnTransferChanged(TransferItem item)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(() => OnTransferChanged(item));
+            return;
+        }
+        if (_transferById.TryGetValue(item.Id, out var existing))
+        {
+            existing.Progress = item.Progress;
+            existing.State = item.State;
+        }
+        else
+        {
+            _transferById[item.Id] = item;
+            _transfers.Add(item);
+        }
+    }
+
+    // ---------- 外观设置 ----------
 
     private void SettingsButton_Click(object sender, RoutedEventArgs e)
     {
@@ -245,7 +512,7 @@ public partial class MainWindow : Window
         StaticPanel.Visibility = BgStaticRadio.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         DynamicPanel.Visibility = BgDynamicRadio.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         TitleBar.Background = _appSettings.BackgroundMode == BackgroundMode.Default
-            ? new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF))
+            ? new SolidColorBrush(Color.FromArgb(0x3A, 0xFF, 0xFF, 0xFF))
             : new SolidColorBrush(Color.FromArgb(0x59, 0xFF, 0xFF, 0xFF));
     }
 
@@ -261,7 +528,7 @@ public partial class MainWindow : Window
                 StartDynamicBackground();
                 break;
             default:
-                MainFrame.Background = new SolidColorBrush(Color.FromArgb(0xD9, 0xF7, 0xFA, 0xFD));
+                MainFrame.Background = new SolidColorBrush(Color.FromArgb(0xD9, 0xF7, 0xF4, 0xEF));
                 break;
         }
     }
@@ -292,7 +559,7 @@ public partial class MainWindow : Window
         }
         catch
         {
-            MainFrame.Background = new SolidColorBrush(Color.FromRgb(0xEA, 0xF4, 0xFB));
+            MainFrame.Background = new SolidColorBrush(Color.FromRgb(0xF7, 0xF4, 0xEF));
         }
     }
 
@@ -337,7 +604,7 @@ public partial class MainWindow : Window
     private void StartVideoBackground()
     {
         StopVideoBackground();
-        MainFrame.Background = new SolidColorBrush(Color.FromRgb(0x0B, 0x10, 0x14));
+        MainFrame.Background = new SolidColorBrush(Color.FromRgb(0x2E, 0x2A, 0x26));
         BackgroundVideo.Source = new Uri(_appSettings.DynamicVideoPath, UriKind.Absolute);
         BackgroundVideo.Visibility = Visibility.Visible;
         BackgroundVideo.Play();
@@ -410,8 +677,8 @@ public partial class MainWindow : Window
             {
                 var selected = hex.Equals(_appSettings.StaticColorHex, StringComparison.OrdinalIgnoreCase);
                 button.BorderBrush = new SolidColorBrush(selected
-                    ? Color.FromRgb(0xFF, 0x7A, 0x59)
-                    : Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF));
+                    ? Color.FromRgb(0xB9, 0x8A, 0x5E)
+                    : Color.FromArgb(0x9C, 0xD8, 0xCC, 0xBC));
                 button.BorderThickness = new Thickness(selected ? 3 : 1);
             }
         }
@@ -430,26 +697,6 @@ public partial class MainWindow : Window
             new Rect(0, 0, MainFrame.ActualWidth, MainFrame.ActualHeight),
             22,
             22);
-    }
-
-    private void RefreshLocalIps()
-    {
-        try
-        {
-            var ips = NetworkInterface.GetAllNetworkInterfaces()
-                .Where(n => n.OperationalStatus == OperationalStatus.Up
-                            && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
-                .SelectMany(n => n.GetIPProperties().UnicastAddresses)
-                .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork)
-                .Select(a => a.Address.ToString())
-                .Distinct()
-                .ToArray();
-            LocalIpText.Text = ips.Length == 0 ? "未检测到局域网 IP" : string.Join("  ", ips);
-        }
-        catch
-        {
-            LocalIpText.Text = "本机 IP 读取失败";
-        }
     }
 
     private void RefreshAudioStatus()
@@ -483,77 +730,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private void UpdateServerStatus()
+    private void PostUi(Action action)
     {
-        var running = _controller.Server.IsRunning;
-        var sessions = _controller.Server.GetSessions().Count;
-        StartServerButton.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
-        StopServerButton.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
-        ServerStatusText.Text = running
-            ? $"已监听 0.0.0.0:{_controller.Server.Port}，共 {sessions} 台远控端接入"
-            : "等待启动，启动后输入本机 IP 即可被远控";
-        if (RoleServerRadio.IsChecked == true)
-        {
-            ConnectionDot.Fill = running
-                ? (SolidColorBrush)FindResource("MintBrush")
-                : (SolidColorBrush)FindResource("MutedBrush");
-            ConnectionStateText.Text = running
-                ? sessions > 0 ? $"{sessions} 台已连接" : "监听中"
-                : "未监听";
-        }
+        if (Dispatcher.CheckAccess()) action();
+        else Dispatcher.BeginInvoke(action);
     }
 
-    private void UpdateClientStatus()
-    {
-        var connected = _controller.IsClientConnected;
-        ConnectButton.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
-        DisconnectButton.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
-        ClientStatusText.Text = connected
-            ? $"已连接 {_controller.Client!.RemoteIp}，远控窗口即将打开"
-            : "输入被控端局域网 IP 与端口，自动建立远控连接";
-        if (RoleClientRadio.IsChecked == true)
-        {
-            ConnectionDot.Fill = connected
-                ? (SolidColorBrush)FindResource("MintBrush")
-                : (SolidColorBrush)FindResource("MutedBrush");
-            ConnectionStateText.Text = connected ? "已连接" : "未连接";
-        }
-        if (!connected && _remoteWindow is not null)
-        {
-            _remoteWindow.Close();
-            _remoteWindow = null;
-        }
-    }
-
-    private void CreateRemoteWindow(RemoteWindowInfo info)
-    {
-        if (_remoteWindow is not null)
-        {
-            _remoteWindow.Close();
-        }
-        _remoteWindow = new RemoteWindow(_controller, info);
-        _remoteWindow.Closed += (_, _) => _remoteWindow = null;
-        _remoteWindow.Show();
-    }
-
-    private void OnTransferChanged(TransferItem item)
-    {
-        if (!Dispatcher.CheckAccess())
-        {
-            Dispatcher.BeginInvoke(() => OnTransferChanged(item));
-            return;
-        }
-        if (_transferById.TryGetValue(item.Id, out var existing))
-        {
-            existing.Progress = item.Progress;
-            existing.State = item.State;
-        }
-        else
-        {
-            _transferById[item.Id] = item;
-            _transfers.Add(item);
-        }
-    }
+    // ---------- 其它交互 ----------
 
     private void TitleBar_OnMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
@@ -570,51 +753,6 @@ public partial class MainWindow : Window
 
     private void CloseButton_Click(object sender, RoutedEventArgs e)
         => Close();
-
-    private void Role_OnChecked(object sender, RoutedEventArgs e)
-    {
-        if (!IsLoaded) return;
-        var serverMode = RoleServerRadio.IsChecked == true;
-        ServerModePanel.Visibility = serverMode ? Visibility.Visible : Visibility.Collapsed;
-        ClientModePanel.Visibility = serverMode ? Visibility.Collapsed : Visibility.Visible;
-        UpdateServerStatus();
-        UpdateClientStatus();
-    }
-
-    private async void StartServerButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (!int.TryParse(ServerPortBox.Text.Trim(), out var port) || port is < 1 or > 65535)
-        {
-            AddLog("端口无效，请输入 1-65535");
-            return;
-        }
-        await _controller.StartServerAsync(port);
-        UpdateServerStatus();
-    }
-
-    private void StopServerButton_Click(object sender, RoutedEventArgs e)
-    {
-        _controller.StopServer();
-        UpdateServerStatus();
-    }
-
-    private async void ConnectButton_Click(object sender, RoutedEventArgs e)
-    {
-        var ip = ClientIpBox.Text.Trim();
-        if (!int.TryParse(ClientPortBox.Text.Trim(), out var port) || port is < 1 or > 65535)
-        {
-            AddLog("端口无效，请输入 1-65535");
-            return;
-        }
-        await _controller.ConnectAsync(ip, port);
-        UpdateClientStatus();
-    }
-
-    private void DisconnectButton_Click(object sender, RoutedEventArgs e)
-    {
-        _controller.Disconnect();
-        UpdateClientStatus();
-    }
 
     private void Mode_OnChecked(object sender, RoutedEventArgs e)
         => _controller.SetControlMode(ControlModeRadio.IsChecked == true);
@@ -670,6 +808,9 @@ public partial class MainWindow : Window
         _controller.ClientStateChanged -= UpdateClientStatus;
         _controller.RemoteWindowRequested -= CreateRemoteWindow;
         _controller.TransferChanged -= OnTransferChanged;
+        _controller.Cloud.DevicesChanged -= OnDevicesChanged;
+        _controller.Cloud.IncomingRequested -= OnIncomingRequested;
+        _controller.Cloud.AuthExpired -= OnAuthExpired;
         _controller.Dispose();
     }
 }

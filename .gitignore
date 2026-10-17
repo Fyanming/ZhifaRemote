@@ -79,3 +79,7 @@ receive-files/
 node_modules/
 dist/
 out/
+
+## 一键脚本与服务端运行时产物
+logs/
+src/PaperAxe.Server/data/

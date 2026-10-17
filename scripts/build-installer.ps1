@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 
 $root = [System.IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
@@ -34,5 +34,5 @@ if ($LASTEXITCODE -ne 0) {
     throw 'Inno Setup compilation failed'
 }
 
-$installer = Join-Path $distDir '纸伐局域网远控-安装程序-x64.exe'
+$installer = Join-Path $distDir '纸伐远程-安装程序-x64.exe'
 Write-Output "Installer created: $installer"

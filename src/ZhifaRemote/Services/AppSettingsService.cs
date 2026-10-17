@@ -8,7 +8,7 @@ public sealed class AppSettingsService
 {
     private static readonly string SettingsDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "纸伐局域网远控");
+        "纸伐远程");
 
     private static readonly string SettingsFile = Path.Combine(SettingsDirectory, "appsettings.json");
 

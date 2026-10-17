@@ -1,7 +1,9 @@
 using System.IO;
+using System.Net;
 using System.Net.Sockets;
 using System.Windows.Threading;
 using ZhifaRemote.Services;
+using ZhifaRemote.Services.Udp;
 
 var failures = new List<string>();
 
@@ -213,32 +215,61 @@ await RunAsync("音频设备枚举", async () =>
     Console.WriteLine($"  音频输出设备数量: {devices.Count}");
 });
 
-await RunAsync("被控端画面流式传输", async () =>
+await RunAsync("UDP 加密链路握手与消息往返", async () =>
 {
-    var dispatcher = await StartTestDispatcherAsync();
-    try
-    {
-        using var controller = new MainController(dispatcher);
-        var frameReceived = new TaskCompletionSource<(int W, int H)>();
-        using var client = new RemoteClient();
-        client.MessageReceived += (type, payload) =>
-        {
-            if (type == MsgType.ScreenFrame)
-            {
-                var (_, w, h, _) = Protocol.ParseScreenFrame(payload);
-                frameReceived.TrySetResult((w, h));
-            }
-        };
+    using var host = new UdpTransport();
+    using var guest = new UdpTransport();
+    host.Start(0);
+    guest.Start(0);
 
-        if (!await controller.StartServerAsync(0)) throw new Exception("被控端启动失败");
-        await client.ConnectAsync("127.0.0.1", controller.Server.Port);
-        var (w, h) = await frameReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        if (w <= 0 || h <= 0) throw new Exception("收到的画面尺寸无效");
-    }
-    finally
+    var hostReady = new TaskCompletionSource<PeerLink>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var guestReady = new TaskCompletionSource<PeerLink>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    // 被动接入方：不主动发握手包，会话标识由对端带来
+    guest.IncomingConnection += connection =>
     {
-        dispatcher.InvokeShutdown();
-    }
+        var link = new PeerLink(connection, null, isInitiator: true, isDirect: true);
+        link.Ready += () => guestReady.TrySetResult(link);
+        link.BeginHandshake(sendFirst: false);
+    };
+    // 主动发起方：携带会话标识并立即握手
+    host.OutgoingConnected += connection =>
+    {
+        var link = new PeerLink(connection, "smoke-session", isInitiator: true, isDirect: true);
+        link.Ready += () => hostReady.TrySetResult(link);
+        link.BeginHandshake();
+    };
+
+    host.Connect(new IPEndPoint(IPAddress.Loopback, guest.LocalPort), ConnectionKeys.Peer);
+
+    await Task.WhenAll(hostReady.Task, guestReady.Task).WaitAsync(TimeSpan.FromSeconds(8));
+    using var hostLink = hostReady.Task.Result;
+    using var guestLink = guestReady.Task.Result;
+    if (!hostLink.IsReady || !guestLink.IsReady) throw new Exception("加密链路未就绪");
+    if (guestLink.SessionId != "smoke-session")
+        throw new Exception($"被动方未采纳对端会话标识: {guestLink.SessionId}");
+
+    var helloReceived = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var frameReceived = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+    guestLink.MessageReceived += (type, payload) =>
+    {
+        if (type == MsgType.Hello) helloReceived.TrySetResult(payload);
+        else if (type == MsgType.ScreenFrame) frameReceived.TrySetResult(payload);
+    };
+
+    await hostLink.SendAsync(MsgType.Hello, Protocol.BuildHello(1920, 1080, "加密通道"));
+    var (hw, hh, hostName) = Protocol.ParseHello(await helloReceived.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+    if (hw != 1920 || hh != 1080 || hostName != "加密通道")
+        throw new Exception($"加密消息往返内容不一致: {hw}x{hh} {hostName}");
+
+    // 大包走可靠通道，验证分片重组
+    var jpeg = new byte[64 * 1024];
+    Random.Shared.NextBytes(jpeg);
+    await hostLink.SendAsync(MsgType.ScreenFrame, Protocol.BuildScreenFrame(42, 640, 360, jpeg));
+    var (seq, fw, fh, backJpeg) = Protocol.ParseScreenFrame(
+        await frameReceived.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+    if (seq != 42 || fw != 640 || fh != 360 || !backJpeg.SequenceEqual(jpeg))
+        throw new Exception("屏幕帧分片重组后内容不一致");
 });
 
 if (failures.Count > 0)
@@ -263,20 +294,4 @@ static async Task WaitForFileAsync(string path, int expectedLength)
         await Task.Delay(100);
     }
     throw new Exception($"等待文件超时: {path}");
-}
-
-static async Task<Dispatcher> StartTestDispatcherAsync()
-{
-    var ready = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);
-    var thread = new Thread(() =>
-    {
-        ready.TrySetResult(Dispatcher.CurrentDispatcher);
-        Dispatcher.Run();
-    })
-    {
-        IsBackground = true
-    };
-    thread.SetApartmentState(ApartmentState.STA);
-    thread.Start();
-    return await ready.Task;
 }
