@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity version="1.1.0.0" name="RemoteDesk.app" />
+
+  <!-- asInvoker：同一个 exe 身兼控制端与被控端。控制端必须普通权限启动，
+       否则每次开软件都弹 UAC，体验无法接受。被控端输入注入需要管理员权限，
+       由最高权限计划任务（RD12xx，RunLevel=Highest）运行来保证，不靠 manifest。
+       注意 UIPI 方向：低权限进程注入不了高权限窗口，所以被控端必须是高完整性进程；
+       桌面交付给用户的入口因此做成「以管理员身份运行」的启动器，而非裸 exe。 -->
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
+    <security>
+      <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 / 11：没有这一段 SetProcessDpiAwarenessContext 会静默失效 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+    </application>
+  </compatibility>
+
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <!-- PerMonitorV2 + 不做 GDI 缩放：多显示器不同 DPI 时画面不会糊 -->
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">permonitorv2,permonitor</dpiAwareness>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+</assembly>

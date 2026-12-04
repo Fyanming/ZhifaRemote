@@ -1,0 +1,106 @@
+<Window x:Class="RemoteDesk.App.Views.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:v="clr-namespace:RemoteDesk.App.Views"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        Title="RemoteDesk"
+        Width="1180" Height="760"
+        MinWidth="900" MinHeight="600"
+        WindowStartupLocation="CenterScreen"
+        WindowStyle="None"
+        ResizeMode="CanResize"
+        Background="{DynamicResource Bg}"
+        FontFamily="{StaticResource UiFont}"
+        FontSize="{StaticResource FontBody}"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+
+    <!--
+        WindowChrome：把系统标题栏和边框交给下面的自绘标题栏。
+        没有这一段，Windows 会在窗口顶部再画一条深色标题栏，
+        自绘的「图标 + RemoteDesk」就变成了第二条 —— 同一个名字在客户区里出现两次。
+
+        CaptionHeight 设 44 与 Grid.RowDefinitions 里的 44 对齐：标题栏整条可拖动、双击最大化。
+        左右下三条边框给 1px 的 GlassFrameThickness，最大化时会被 Windows 自动收到屏幕外，
+        不会出现外圈多一道线。
+    -->
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="44"
+                            ResizeBorderThickness="6"
+                            GlassFrameThickness="1"
+                            CornerRadius="0"
+                            UseAeroCaptionButtons="False" />
+    </shell:WindowChrome.WindowChrome>
+
+
+    <!--
+        窗口结构：自绘标题栏 + PageHost。
+        标题栏不做「拖拽区 + 系统按钮混排」的花活，只保留最小可用的三条：
+        图标、标题、最小化/最大化/关闭。远程软件用户开窗是为了看对方屏幕，
+        不是来看标题栏的。
+    -->
+    <Border x:Name="RootBorder" Background="{DynamicResource Bg}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="44" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- ===== 标题栏 ===== -->
+            <!--
+                拖动与双击最大化交给 WindowChrome 的 CaptionHeight，这里不再手写 DragMove()：
+                两套拖动逻辑叠在一起时，双击会先被 DragMove 抓住，窗口先跳一下再最大化。
+                三个系统按钮要标 IsHitTestVisibleInChrome，否则点它们会被当成拖标题栏。
+            -->
+            <Grid x:Name="TitleBar" Grid.Row="0" Background="Transparent">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!--
+                    标题栏是产品名的唯一出现处。侧栏不再重复画一遍 ——
+                    同一个名字在同一屏出现两次，读者会以为其中一个是栏目名。
+                    图标用 18px 圆角 5 的实心块，只做品牌锚点，不承载信息。
+                -->
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Margin="18,0,0,0"
+                            VerticalAlignment="Center">
+                    <Border Width="18" Height="18" CornerRadius="5"
+                            Background="{DynamicResource Accent}" VerticalAlignment="Center" />
+                    <TextBlock Text="RemoteDesk" Margin="9,0,0,0" VerticalAlignment="Center"
+                               FontSize="{StaticResource FontBodySmall}"
+                               Foreground="{DynamicResource TextPrimary}" />
+                </StackPanel>
+
+                <!-- 系统按钮：悬停才着色，规范要求「图标容器 hover 100ms」 -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top"
+                            shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                    <Button x:Name="MinButton" Style="{StaticResource CaptionButton}"
+                            Click="OnMinimizeClick" ToolTip="最小化">
+                        <Path Data="M0,0 L10,0" Stroke="{DynamicResource TextPrimary}" StrokeThickness="1"
+                              VerticalAlignment="Center" HorizontalAlignment="Center" />
+                    </Button>
+                    <Button x:Name="MaxIcon" Style="{StaticResource CaptionButton}"
+                            Click="OnMaximizeClick" ToolTip="最大化">
+                        <Path Data="M0,0 H10 V10 H0 Z" Stroke="{DynamicResource TextPrimary}" StrokeThickness="1"
+                              VerticalAlignment="Center" HorizontalAlignment="Center" />
+                    </Button>
+                    <Button x:Name="CloseButton" Style="{StaticResource CloseCaptionButton}"
+                            Click="OnCloseClick" ToolTip="关闭">
+                        <Path Data="M0,0 L10,10 M10,0 L0,10" Stroke="{DynamicResource TextPrimary}"
+                              StrokeThickness="1" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <!--
+                页面宿主。转场动效全部在这里（见 PageHost.NavigateTo）：
+                旧页 150ms ease-in 退出，新页延迟 90ms 用 200ms ease-out 进入。
+            -->
+            <v:PageHost x:Name="Host" Grid.Row="1" />
+        </Grid>
+    </Border>
+</Window>

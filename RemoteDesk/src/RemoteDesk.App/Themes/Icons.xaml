@@ -1,0 +1,25 @@
+﻿<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:t="clr-namespace:RemoteDesk.App.Themes">
+
+    <!--
+        Icon 现在已经不靠模板渲染了：它继承 FrameworkElement，在构造函数里直接
+        把 Path 挂进视觉树（原因见 Icons.cs 里 Icon 构造函数上方的注释）。
+
+        这份文件因此只剩两个用途：
+          1. IconBase —— 调用方 <Icon.Style BasedOn="{StaticResource IconBase}">
+             仍然引用它，保留一个"关掉命中测试、给默认尺寸"的底座；
+          2. 隐式样式 —— 给全应用一个默认前景色，省得每个调用点都写 Foreground。
+
+        不要再往这里加 Template。Icon 是 FrameworkElement，没有 Template 属性。
+    -->
+    <Style x:Key="IconBase" TargetType="{x:Type t:Icon}">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
+
+    <Style TargetType="{x:Type t:Icon}" BasedOn="{StaticResource IconBase}">
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+    </Style>
+
+</ResourceDictionary>

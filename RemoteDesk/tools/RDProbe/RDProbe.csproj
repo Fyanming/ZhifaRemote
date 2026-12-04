@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>RDProbe</AssemblyName>
+    <RootNamespace>RDProbe</RootNamespace>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\RemoteDesk.Core\RemoteDesk.Core.csproj" />
+    <ProjectReference Include="..\..\src\RemoteDesk.App\RemoteDesk.App.csproj" />
+  </ItemGroup>
+</Project>

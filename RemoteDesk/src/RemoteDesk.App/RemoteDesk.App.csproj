@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>false</UseWindowsForms>
+    <RootNamespace>RemoteDesk.App</RootNamespace>
+    <AssemblyName>RemoteDesk</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <Platforms>AnyCPU</Platforms>
+    <!-- 单文件发布时不要把整个 .NET 塞进去：远程软件体积越小越好分发 -->
+    <PublishSingleFile>false</PublishSingleFile>
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- BGRA→NV12 的像素循环需要指针访问：托管数组逐像素访问在 2.5K 上会多出十几毫秒 -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RemoteDesk.Core\RemoteDesk.Core.csproj" />
+  </ItemGroup>
+
+  <!-- Desktop Duplication API 抓屏（GPU 侧取帧，远胜 GDI BitBlt 的 CPU 拷贝）。
+       SharpDX 是这套 COM 接口最成熟的托管封装；DT0 只在这三个包，不引入庞大依赖。
+       GDI 抓屏仍保留为回退：混合显卡/RDP 会话下 DXGI 可能返回 DXGI_ERROR_UNSUPPORTED。 -->
+  <ItemGroup>
+    <PackageReference Include="SharpDX" Version="4.2.0" />
+    <PackageReference Include="SharpDX.Direct3D11" Version="4.2.0" />
+    <PackageReference Include="SharpDX.DXGI" Version="4.2.0" />
+  </ItemGroup>
+
+  <!-- v1.2.48 视频编码：Media Foundation 硬编（Vortice）+ OpenH264 软解（H264Sharp）。
+       Vortice 与 SharpDX 会同时存在，但命名空间不同，互不冲突；不要在同一文件里同时 using 两家的 Direct3D11。
+       注意：H264Sharp 的 ImageFormat 枚举与字面意思相反（Rgba 才输出真正的 BGRA），
+       且 RgbImage.GetBytes() 会崩，一律用 NativeBytes + Marshal.Copy。 -->
+  <ItemGroup>
+    <PackageReference Include="Vortice.MediaFoundation" Version="3.8.3" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="H264Sharp" Version="1.6.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="Assets\app.ico" Condition="!Exists('Assets\app.ico')" />
+  </ItemGroup>
+
+</Project>
