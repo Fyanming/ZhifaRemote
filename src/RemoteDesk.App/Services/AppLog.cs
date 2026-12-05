@@ -84,7 +84,7 @@ public static class AppLog
 public static class AppInfo
 {
     public const string ProductName = "纸伐远程";
-    public const string Version = "1.2.54";
+    public const string Version = "1.2.55";
 }
 
 

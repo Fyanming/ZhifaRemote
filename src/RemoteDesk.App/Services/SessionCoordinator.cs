@@ -325,10 +325,16 @@ public sealed class SessionCoordinator : IAsyncDisposable
 
                     // 输入一进来就叫醒画面管线：不用再等下一个帧间隔才抓屏。
                     // 本地光标预测让箭头零延迟，但悬停高亮/按钮反馈还要等帧——
-                    // 这一唤醒把"操控慢半拍"补齐。按钮/键盘/滚轮是离散事件，强制立即出帧；
-                    // 纯移动只把间隔压到 8ms，避免 4K 全屏每 6ms 抓一次把 CPU 打满。
-                    // 注意放在 Apply 之后：先让注入生效，再抓帧才看得到变化。
-                    var discrete = ev.Kind is not InputEventKind.MouseMove;
+                    // 这一唤醒把"操控慢半拍"补齐。注意放在 Apply 之后：先让注入生效，
+                    // 再抓帧才看得到变化。
+                    //
+                    // v1.2.55：只有鼠标按钮/滚轮强制立即出帧（点击反馈是离散、低频的）。
+                    // 键盘不再强制——打字每秒 10~20 个 KeyDown+KeyUp，每个都 interval=0
+                    // 强制抓屏编码，画面管线直接被按键风暴打爆（"打字导致鼠标和画面全卡"）。
+                    // 按键引发的画面变化（输入法候选窗、编辑内容）由响应模式在 8ms 间隔内
+                    // 捕捉，体感无差别。
+                    var discrete = ev.Kind is InputEventKind.MouseButtonDown or InputEventKind.MouseButtonUp
+                        or InputEventKind.MouseWheel;
                     try { _pipeline?.WakeForInput(discrete); }
                     catch { /* 唤醒是增强项，失败也不影响输入注入 */ }
                 };
