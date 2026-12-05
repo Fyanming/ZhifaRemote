@@ -144,6 +144,8 @@ public sealed class Settings
         // v1.2.5 之前的默认值。服务端在 2026-11-20 切到 https，
         // 这两个 http 地址已经连不上了，必须当作「旧默认」丢弃而不是迁移成覆盖值
         "http://114.55.178.114:32312",
+        // v1.2.50 及之前的默认值。中继迁到家用机 + frp，公网入口换新 VPS（2026-12-05）
+        "https://114.55.178.114:32312",
     };
 
     private static string FilePath

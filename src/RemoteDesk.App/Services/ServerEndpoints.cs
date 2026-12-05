@@ -30,8 +30,9 @@ public static class ServerEndpoints
     /// <summary>
     /// 账号 + 中继服务器（relay-auth-server）。
     /// HTTP API 与 WebSocket 中继同端口，所以只需要这一个地址。
+    /// v1.2.51：中继迁移到家用机 + frp 内网穿透，公网入口换新 VPS。
     /// </summary>
-    public const string DefaultApi = "https://114.55.178.114:32312";
+    public const string DefaultApi = "https://8.163.29.60:32312";
 
     /// <summary>
     /// 打洞信令服务器（udp-hole-punch-server）。与账号服务器不同机。
