@@ -1,5 +1,18 @@
 # 更新日志
 
+## [1.2.56] - 2026-12-05
+
+### 变更
+
+- **启动即弹 UAC（manifest 改 requireAdministrator）**：彻底堵死「升级时双击裸
+  exe 起了普通权限实例，把高权限实例挤掉 → SendInput 被 UIPI 静默丢弃 →
+  鼠标箭头会动但点击/键盘全无效」这个坑（v1.2.55 现场实锤）。代价是控制端
+  启动也会弹一次 UAC。
+- **开机自启从 HKCU Run 键迁移到最高权限计划任务**：requireAdministrator 后
+  Run 键在登录时无法静默 UAC、会静默失败；计划任务（RemoteDesk，RunLevel=
+  Highest，/it）由系统拉起、直达托盘、不弹 UAC。首次 Apply/Reconcile 时自动
+  清理旧 Run 键残留。
+
 ## [1.2.55] - 2026-12-05
 
 ### 修复

@@ -2,15 +2,16 @@
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
   <assemblyIdentity version="1.1.0.0" name="RemoteDesk.app" />
 
-  <!-- asInvoker：同一个 exe 身兼控制端与被控端。控制端必须普通权限启动，
-       否则每次开软件都弹 UAC，体验无法接受。被控端输入注入需要管理员权限，
-       由最高权限计划任务（RD12xx，RunLevel=Highest）运行来保证，不靠 manifest。
-       注意 UIPI 方向：低权限进程注入不了高权限窗口，所以被控端必须是高完整性进程；
-       桌面交付给用户的入口因此做成「以管理员身份运行」的启动器，而非裸 exe。 -->
+  <!-- requireAdministrator（v1.2.56）：同一 exe 身兼控制端与被控端，启动即弹 UAC。
+       被控端输入注入依赖高完整性进程（UIPI：低权限注入不了高权限窗口），而
+       用户升级时双击裸 exe 起的普通权限实例会把高权限实例挤掉，表现为
+       「鼠标箭头会动但点击/键盘全无效」（SendInput 被 UIPI 静默丢弃）。
+       开机自启用 RemoteDesk 计划任务（RunLevel=Highest，见 AutoStart.cs）：
+       登录直达托盘、不弹 UAC、不受 manifest 影响。 -->
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>
