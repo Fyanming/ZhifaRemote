@@ -118,15 +118,18 @@ public sealed class ScreenPipeline : IDisposable
     private long _lastKeyframeFailAt;
 
     /// <summary>
-    /// v1.2.59 UDP 丢块自愈（repair 队列）：增量包走不可靠 UDP，P2P 链路一抖，
+    /// v1.2.60 UDP 丢块自愈（repair 队列）：增量包走不可靠 UDP，P2P 链路一抖，
     /// 个别块丢了——动态桌面下一帧内容变化会重画（自愈）；**静态桌面**没有后续
-    /// 变化，缺的块就永远空着，控制端看到「窗口一块一块地消失」。现在每发出一个
-    /// 含脏块的帧，把脏块登记进 repair 队列，1.5s / 3s 后各重发一次（重编码当前
-    /// 像素，内容已再变就发新内容，无害）。仅在画面循环线程访问，无需锁。
+    /// 变化，缺的块就永远空着，控制端看到「窗口一块一块地消失」。每发出一个含脏块
+    /// 的帧，把脏块登记进 repair 队列，按 1.5s → 3s → 6s 指数退避重发（重编码当前
+    /// 像素，内容已再变就发新内容，无害）。重发 3 次仍到期说明链路持续抖（repair
+    /// 本身也在丢），升级为强制关键帧——关键帧走中继可靠 TCP，洞必然补上。
+    /// 仅在画面循环线程访问，无需锁。
     /// </summary>
-    private readonly List<(BlockDiffer.DirtyRect Rect, long DueAt)> _repairQueue = new();
-    private const int RepairDelay1Ms = 1500;
-    private const int RepairDelay2Ms = 3000;
+    private readonly List<(BlockDiffer.DirtyRect Rect, long DueAt, int Attempts)> _repairQueue = new();
+    private const int RepairBaseDelayMs = 1500;
+    /// <summary>重发到此次数仍缺块，转关键帧全量覆盖（走中继，必达）。</summary>
+    private const int RepairMaxAttempts = 3;
     private const int RepairQueueCap = 400;
     private const int RepairMaxBlocksPerPass = 48;
 
@@ -508,11 +511,21 @@ public sealed class ScreenPipeline : IDisposable
                     }
                 }
 
-                // v1.2.59 UDP 丢块自愈：处理 repair 队列里到期的块（静态桌面也能跑——
-                // 这正是它存在的意义：P2P 抖动丢的补丁块，1.5s/3s 后重发补洞）。
+                // v1.2.60 UDP 丢块自愈：处理 repair 队列里到期的块（静态桌面也能跑——
+                // 这正是它存在的意义：P2P 抖动丢的补丁块，退避重发补洞）。
                 // 放在闸门之前：repair 是小额兜底流量（单次 ≤48 块），不能被限流饿死。
-                var repairDue = DequeueDueRepairs(now, _source.Width, _source.Height);
-                if (repairDue.Count > 0 && !forceKeyframe)
+                var repairDue = DequeueDueRepairs(now, _source.Width, _source.Height,
+                    out var repairAttempts, out var repairExhausted);
+                if (repairExhausted)
+                {
+                    // 重发 3 次后块仍缺 → 链路在持续抖，repair 自己也在丢。
+                    // 升级关键帧：走中继可靠 TCP 全量覆盖，洞必然补上（关键帧发送
+                    // 失败已有 v1.2.59 的重排队机制兜底）。
+                    forceKeyframe = true;
+                    _repairQueue.Clear();
+                    AppLog.Warn($"丢块自愈升级：repair 重发 {RepairMaxAttempts} 轮仍缺块，转关键帧全量覆盖（走中继）");
+                }
+                else if (repairDue.Count > 0 && !forceKeyframe)
                 {
                     try
                     {
@@ -531,8 +544,9 @@ public sealed class ScreenPipeline : IDisposable
                     catch (Exception ex)
                     {
                         AppLog.Debug("丢块自愈重发失败（忽略）：" + ex.Message);
-                        // 重发失败把块推回队列，延后 800ms 再试
-                        foreach (var r in repairDue) EnqueueRepair(r, now + 800);
+                        // 重发失败把块推回队列，按退避序列下一档再试（attempts 沿用）
+                        foreach (var r in repairDue)
+                            EnqueueRepair(r, now + (RepairBaseDelayMs << repairAttempts), repairAttempts);
                     }
                 }
 
@@ -872,7 +886,7 @@ public sealed class ScreenPipeline : IDisposable
 
     // ===================== v1.2.59 UDP 丢块自愈（repair 队列） =====================
 
-    /// <summary>登记一批刚发出的脏块：1.5s / 3s 后各重发一次。仅画面循环线程调用。</summary>
+    /// <summary>登记一批刚发出的脏块：1.5s 后首次重发。仅画面循环线程调用。</summary>
     private void EnqueueRepairs(List<BlockDiffer.DirtyRect> rects, long now)
     {
         // 先清过期，再登记；总量超上限时丢最旧的（兜底重发不值得无限膨胀）
@@ -883,34 +897,46 @@ public sealed class ScreenPipeline : IDisposable
         foreach (var r in rects)
         {
             if (room <= 0) break;
-            if (room >= 1) { _repairQueue.Add((r, now + RepairDelay1Ms)); room--; }
-            if (room >= 1) { _repairQueue.Add((r, now + RepairDelay2Ms)); room--; }
+            _repairQueue.Add((r, now + RepairBaseDelayMs, 0));
+            room--;
         }
     }
 
-    /// <summary>单块登记（重发失败后延迟重试用）。</summary>
-    private void EnqueueRepair(BlockDiffer.DirtyRect rect, long dueAt)
+    /// <summary>单块登记（重发失败后延迟重试用，attempts 沿用当前轮次）。</summary>
+    private void EnqueueRepair(BlockDiffer.DirtyRect rect, long dueAt, int attempts)
     {
         if (_repairQueue.Count >= RepairQueueCap) _repairQueue.RemoveAt(0);
-        _repairQueue.Add((rect, dueAt));
+        _repairQueue.Add((rect, dueAt, attempts));
     }
 
     /// <summary>
     /// 取出到期的 repair 块（最多 <see cref="RepairMaxBlocksPerPass"/> 个，其余推迟）。
+    /// 出参 <paramref name="attempts"/> 是这批重发后的轮次（重发失败再入队时沿用，
+    /// 保证退避序列与升级判断连续）；<paramref name="exhausted"/> 为 true 表示有块
+    /// 已重发满 <see cref="RepairMaxAttempts"/> 轮仍缺，调用方应转关键帧全量覆盖。
     /// 分辨率变化后越界的块直接丢弃——内容基准已随关键帧重建，旧坐标无意义。
     /// </summary>
-    private List<BlockDiffer.DirtyRect> DequeueDueRepairs(long now, int frameW, int frameH)
+    private List<BlockDiffer.DirtyRect> DequeueDueRepairs(
+        long now, int frameW, int frameH, out int attempts, out bool exhausted)
     {
+        attempts = 0;
+        exhausted = false;
         if (_repairQueue.Count == 0) return _emptyRepair;
         var due = new List<BlockDiffer.DirtyRect>();
-        var keep = new List<(BlockDiffer.DirtyRect, long)>();
-        foreach (var (rect, dueAt) in _repairQueue)
+        var keep = new List<(BlockDiffer.DirtyRect, long, int)>();
+        foreach (var (rect, dueAt, oldAttempts) in _repairQueue)
         {
-            if (dueAt > now) { keep.Add((rect, dueAt)); continue; }
+            if (dueAt > now) { keep.Add((rect, dueAt, oldAttempts)); continue; }
+            var next = oldAttempts + 1;
+            if (next >= RepairMaxAttempts) { exhausted = true; continue; }
             if (rect.X < 0 || rect.Y < 0 || rect.X + rect.Width > frameW || rect.Y + rect.Height > frameH)
                 continue; // 越界丢弃
-            if (due.Count < RepairMaxBlocksPerPass) due.Add(rect);
-            else keep.Add((rect, now + 400)); // 本轮装不下，稍后再发
+            if (due.Count < RepairMaxBlocksPerPass)
+            {
+                due.Add(rect);
+                attempts = next;
+            }
+            else keep.Add((rect, now + 400, oldAttempts)); // 本轮装不下，稍后再发
         }
         _repairQueue.Clear();
         _repairQueue.AddRange(keep);

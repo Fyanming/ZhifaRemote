@@ -158,6 +158,13 @@ public sealed class RemoteSession : IAsyncDisposable
     public event Action<bool>? InputProbeRequested;
 
     /// <summary>
+    /// 收到虚拟屏配置（0x1D，v1.2.60）。只在被控端（host）侧订阅：参数依次是
+    /// 目标宽、高（0=跟随当前）与 DPI 缩放百分比（0=跟随当前）。处理方应写入
+    /// 本地设置并对活跃会话即时重建画面管线。
+    /// </summary>
+    public event Action<int, int, int>? VdConfigReceived;
+
+    /// <summary>
     /// 收到控制端的光标同步请求（0x1C，v1.2.46）：被控端应立刻回一帧当前光标位置。
     /// 只在 host 侧订阅；用 SendCursorAsync 回报，走与光标相同的低延迟路由。
     /// </summary>
@@ -700,6 +707,11 @@ public sealed class RemoteSession : IAsyncDisposable
                         // 控制端停手、结束本地预测前请求一帧精确位置（v1.2.46）
                         CursorQueryRequested?.Invoke();
                         break;
+                    case ControlCode.VdConfig:
+                        // 虚拟屏配置下发（v1.2.60）：被控端写设置 + 即时重建管线
+                        if (ControlCodec.TryDecodeVdConfig(frame.Payload, out var vdW, out var vdH, out var vdS))
+                            VdConfigReceived?.Invoke(vdW, vdH, vdS);
+                        break;
                     case ControlCode.LatencyProbe:
                         if (ControlCodec.TryDecodeLatencyProbe(frame.Payload, out var pong, out var probeToken))
                             LatencyProbeReceived?.Invoke(pong, probeToken);
@@ -954,6 +966,13 @@ public sealed class RemoteSession : IAsyncDisposable
 
     public Task SetViewerModeAsync(bool on, CancellationToken ct = default)
         => SendControlAsync(ControlCodec.ViewerMode(on), ct);
+
+    /// <summary>
+    /// 下发虚拟屏配置（v1.2.60，控制端 → 被控端）。w/h 为 0 表示「跟随当前」不改
+    /// 分辨率，scale 为 0 同理。被控端持久化到本地设置并对活跃会话即时重建画面管线。
+    /// </summary>
+    public Task SetVirtualDisplayAsync(int width, int height, int scalePercent, CancellationToken ct = default)
+        => SendControlAsync(ControlCodec.VdConfig(width, height, scalePercent), ct);
 
     public Task SendClipboardAsync(string text, CancellationToken ct = default)
         => SendControlAsync(ControlCodec.ClipboardText(text), ct);

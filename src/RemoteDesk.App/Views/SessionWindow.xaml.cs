@@ -1451,6 +1451,7 @@ public partial class SessionWindow : Window
         MenuScrim.Visibility = Visibility.Collapsed;
 
         Motion.CollapseMenu(SendKeysMenu, () => SendKeysMenu.Visibility = Visibility.Collapsed);
+        Motion.CollapseMenu(VdMenu, () => VdMenu.Visibility = Visibility.Collapsed);
         Motion.CollapseMenu(CenterMenu, () =>
         {
             CenterMenu.Visibility = Visibility.Collapsed;
@@ -1468,13 +1469,15 @@ public partial class SessionWindow : Window
     {
         CenterMenu.Anchor(CenterButton);
         SendKeysMenu.AnchorRightOf(SendKeysItem);
+        VdMenu.AnchorRightOf(VdItem);
     }
 
     /// <summary>
     /// 悬停 220ms 后展开子菜单。为什么要延迟：
     /// 鼠标从菜单上方划过去是很常见的行为，立刻展开会让一串子菜单「闪一遍」。
+    /// <paramref name="submenu"/> 决定展开哪一个（发送组合键 / 虚拟屏，v1.2.60）。
     /// </summary>
-    private void OnSendKeysEnter(object sender, MouseEventArgs e)
+    private void OpenSubmenuDelayed(Controls.AcrylicMenu submenu)
     {
         if (!_menuOpen) return;
 
@@ -1484,11 +1487,16 @@ public partial class SessionWindow : Window
         {
             _submenuDelay!.Stop();
             AnchorMenus();
-            SendKeysMenu.Visibility = Visibility.Visible;
-            Motion.ExpandMenu(SendKeysMenu);
+            SendKeysMenu.Visibility = submenu == SendKeysMenu ? Visibility.Visible : Visibility.Collapsed;
+            VdMenu.Visibility = submenu == VdMenu ? Visibility.Visible : Visibility.Collapsed;
+            Motion.ExpandMenu(submenu);
         };
         _submenuDelay.Start();
     }
+
+    private void OnSendKeysEnter(object sender, MouseEventArgs e) => OpenSubmenuDelayed(SendKeysMenu);
+
+    private void OnVdEnter(object sender, MouseEventArgs e) => OpenSubmenuDelayed(VdMenu);
 
     private void OnMenuTerminalClick(object sender, MouseButtonEventArgs e)
     {
@@ -1637,6 +1645,36 @@ public partial class SessionWindow : Window
         if (!Enum.TryParse<KeyCombo>(tag, out var combo)) return;
         CloseMenus();
         _ = SendComboAsync(combo);
+    }
+
+    /// <summary>
+    /// 虚拟屏配置下发（v1.2.60）。Tag 约定见 VdMenu："rWxH"=分辨率（r0x0=跟随），
+    /// "sNNN"=DPI 缩放百分比（s0=跟随）。w/h/scale 为 0 的部分不下发——被控端
+    /// 只更新命令里带了的字段。远端窗口是物理屏采集（无虚拟屏）时，被控端
+    /// BuildPipeline 会打警告并保持原状，无副作用。
+    /// </summary>
+    private void OnVdConfigClick(object sender, MouseButtonEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not string tag) return;
+        CloseMenus();
+
+        int w = 0, h = 0, scale = 0;
+        if (tag.StartsWith("r"))
+        {
+            // 只下发分辨率，缩放传 0（=跟随当前，被控端不动这个字段）
+            var size = tag[1..].Split('x');
+            if (size.Length != 2 || !int.TryParse(size[0], out w) || !int.TryParse(size[1], out h)) return;
+        }
+        else if (tag.StartsWith("s"))
+        {
+            if (!int.TryParse(tag[1..], out scale)) return;
+        }
+        else return;
+
+        var session = _session;
+        if (session is null) return;
+        _ = session.SetVirtualDisplayAsync(w, h, scale);
+        ShowPill("虚拟屏配置已下发");
     }
 
     /// <summary>

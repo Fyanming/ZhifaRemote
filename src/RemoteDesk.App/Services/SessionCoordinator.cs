@@ -383,6 +383,27 @@ public sealed class SessionCoordinator : IAsyncDisposable
                     catch (Exception ex) { AppLog.Debug("光标同步请求处理失败：" + ex.Message); }
                 };
 
+                // 虚拟屏配置下发（v1.2.60）：控制端「控制」菜单里改分辨率/缩放。
+                // 持久化到本地设置，活跃会话即时重建画面管线（BuildPipeline 会按新
+                // 设置改虚拟屏模式并重新锁定采集矩形）。无虚拟屏时 BuildPipeline
+                // 自己会打警告并回退物理屏，这里不重复判断。
+                session.VdConfigReceived += (w, h, scale) =>
+                {
+                    try
+                    {
+                        var s = Settings.Current;
+                        if (w > 0 && h > 0) { s.VirtualDisplayWidth = w; s.VirtualDisplayHeight = h; }
+                        if (scale > 0) s.VirtualDisplayScale = scale;
+                        s.Save();
+                        AppLog.Info($"收到虚拟屏配置：{w}×{h} 缩放 {scale}%（0=跟随），重建画面管线");
+                        RestartPipeline(s.Quality, s.MaxFps);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Warn("虚拟屏配置处理失败：" + ex.Message);
+                    }
+                };
+
                 // 延迟探测：控制端发 ping，这里原 token 回 pong。走与画面相同的路由（P2P 优先），
                 // 控制端量到的就是「鼠标 → 画面」这条链路的真实往返延迟。
                 session.LatencyProbeReceived += (pong, token) =>

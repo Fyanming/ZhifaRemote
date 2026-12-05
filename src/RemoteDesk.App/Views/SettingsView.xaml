@@ -255,50 +255,8 @@
                                         Style="{StaticResource PrimaryButton}" Padding="12,4" MinWidth="0" />
                             </ctl:SettingsRow>
 
-                            <ctl:RowSeparator />
-
-                            <!-- v1.2.59：虚拟屏分辨率 / DPI 缩放可配置。
-                                 分辨率要求驱动支持该模式（MttVDD 支持运行时切换；
-                                 IddSampleDriver 只认 INF 预定义模式，不支持时保持原值）。 -->
-                            <ctl:SettingsRow Title="虚拟屏分辨率"
-                                             IconPath="M4 6h16v10H4z M4 10h16"
-                                             Description="默认跟随驱动当前值；切换会话建立时应用">
-                                <StackPanel Orientation="Horizontal">
-                                    <RadioButton x:Name="VdRes0" Style="{StaticResource TabItem}" Content="跟随"
-                                                 Tag="0x0" GroupName="vdres" Checked="OnVdResChanged" Margin="0,0,4,0" />
-                                    <RadioButton x:Name="VdRes1" Style="{StaticResource TabItem}" Content="768p"
-                                                 Tag="1024x768" GroupName="vdres" Checked="OnVdResChanged" Margin="0,0,4,0" />
-                                    <RadioButton x:Name="VdRes2" Style="{StaticResource TabItem}" Content="800p"
-                                                 Tag="1280x800" GroupName="vdres" Checked="OnVdResChanged" Margin="0,0,4,0" />
-                                    <RadioButton x:Name="VdRes3" Style="{StaticResource TabItem}" Content="900p"
-                                                 Tag="1600x900" GroupName="vdres" Checked="OnVdResChanged" Margin="0,0,4,0" />
-                                    <RadioButton x:Name="VdRes4" Style="{StaticResource TabItem}" Content="1080p"
-                                                 Tag="1920x1080" GroupName="vdres" Checked="OnVdResChanged" Margin="0,0,4,0" />
-                                    <RadioButton x:Name="VdRes5" Style="{StaticResource TabItem}" Content="2K"
-                                                 Tag="2560x1440" GroupName="vdres" Checked="OnVdResChanged" />
-                                </StackPanel>
-                            </ctl:SettingsRow>
-
-                            <ctl:RowSeparator />
-
-                            <!-- DPI 缩放走 PerMonitorSettings 注册表（无公开 API），
-                                 部分驱动可能不生效，文案如实说明退路 -->
-                            <ctl:SettingsRow Title="虚拟屏缩放"
-                                             IconPath="M12 4v8 M8 8l4-4 4 4 M4 16h16"
-                                             Description="100%–200%；不生效时可在 Windows 显示设置手动调">
-                                <StackPanel Orientation="Horizontal">
-                                    <RadioButton x:Name="VdScale0" Style="{StaticResource TabItem}" Content="跟随"
-                                                 Tag="0" GroupName="vdscale" Checked="OnVdScaleChanged" Margin="0,0,4,0" />
-                                    <RadioButton x:Name="VdScale1" Style="{StaticResource TabItem}" Content="100%"
-                                                 Tag="100" GroupName="vdscale" Checked="OnVdScaleChanged" Margin="0,0,4,0" />
-                                    <RadioButton x:Name="VdScale2" Style="{StaticResource TabItem}" Content="125%"
-                                                 Tag="125" GroupName="vdscale" Checked="OnVdScaleChanged" Margin="0,0,4,0" />
-                                    <RadioButton x:Name="VdScale3" Style="{StaticResource TabItem}" Content="150%"
-                                                 Tag="150" GroupName="vdscale" Checked="OnVdScaleChanged" Margin="0,0,4,0" />
-                                    <RadioButton x:Name="VdScale4" Style="{StaticResource TabItem}" Content="200%"
-                                                 Tag="200" GroupName="vdscale" Checked="OnVdScaleChanged" />
-                                </StackPanel>
-                            </ctl:SettingsRow>
+                            <!-- v1.2.60：虚拟屏分辨率 / 缩放设置移至控制端「控制」菜单远程下发
+                                 （控制端下发 VdConfig 命令，被控端持久化并即时重建管线）。 -->
                         </StackPanel>
                     </Border>
 

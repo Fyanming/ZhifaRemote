@@ -238,6 +238,31 @@ public static class ControlCodec
     public static bool IsCursorQuery(ReadOnlySpan<byte> payload)
         => payload.Length >= 1 && payload[0] == (byte)ControlCode.CursorQuery;
 
+    /// <summary>
+    /// 虚拟屏配置帧（v1.2.60）：13 字节。w/h 为目标分辨率（0=跟随当前，不改动），
+    /// scale 为 DPI 缩放百分比（0=跟随当前）。控制端「控制」菜单下发，被控端
+    /// 持久化并即时重建画面管线。
+    /// </summary>
+    public static byte[] VdConfig(int width, int height, int scalePercent)
+    {
+        var buf = new byte[13];
+        buf[0] = (byte)ControlCode.VdConfig;
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(1), width);
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(5), height);
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(9), scalePercent);
+        return buf;
+    }
+
+    public static bool TryDecodeVdConfig(ReadOnlySpan<byte> payload, out int width, out int height, out int scalePercent)
+    {
+        width = height = scalePercent = 0;
+        if (payload.Length < 13 || payload[0] != (byte)ControlCode.VdConfig) return false;
+        width = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(1, 4));
+        height = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(5, 4));
+        scalePercent = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(9, 4));
+        return width >= 0 && height >= 0 && scalePercent >= 0 && scalePercent <= 400;
+    }
+
     /// <summary>延迟探测帧：10 字节。pong 原样带回 token，发送端据此配对算 RTT。</summary>
     public static byte[] LatencyProbe(bool pong, ulong token)
     {

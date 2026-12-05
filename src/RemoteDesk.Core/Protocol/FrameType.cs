@@ -89,6 +89,14 @@ public enum ControlCode : byte
     /// </summary>
     CursorQuery = 0x1C,
 
+    /// <summary>
+    /// 虚拟屏配置（控制端 → 被控端，v1.2.60）。payload: w(4) + h(4) + scale(4)，均
+    /// 小端 int32。w=0 表示「跟随当前」；scale=0 同理。被控端写入本地设置持久化，
+    /// 并对活跃会话即时重建画面管线（分辨率经 ChangeDisplaySettingsEx，缩放走
+    /// PerMonitorSettings 注册表）。老端不认这个 code 会走默认分支丢弃，天然兼容。
+    /// </summary>
+    VdConfig = 0x1D,
+
     SessionBye = 0x20,
 }
 

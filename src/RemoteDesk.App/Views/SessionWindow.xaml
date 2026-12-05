@@ -269,6 +269,24 @@
                     </Grid>
                 </ContentControl>
 
+                <!-- 虚拟屏子菜单（v1.2.60）：分辨率 / DPI 缩放远程下发到被控端 -->
+                <ContentControl x:Name="VdItem" Style="{StaticResource AcrylicMenuItem}"
+                                MouseEnter="OnVdEnter">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <i:Icon PathData="{x:Static i:Icons.FullScreen}" Size="16" Margin="0,0,10,0"
+                                Foreground="{StaticResource HudTextSecondary}" />
+                        <TextBlock Grid.Column="1" Text="虚拟屏" Style="{StaticResource HudLabel}"
+                                   Foreground="{StaticResource HudText}" />
+                        <i:Icon Grid.Column="2" PathData="{x:Static i:Icons.ChevronRight}" Size="12"
+                                Foreground="{StaticResource HudTextTertiary}" />
+                    </Grid>
+                </ContentControl>
+
                 <ContentControl Style="{StaticResource AcrylicMenuItem}" MouseLeftButtonUp="OnMenuStatsClick">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -345,6 +363,55 @@
                                 MouseLeftButtonUp="OnComboClick">
                     <TextBlock Text="Esc（退出全屏应用）" Style="{StaticResource HudLabel}"
                                Foreground="{StaticResource HudText}" />
+                </ContentControl>
+            </StackPanel>
+        </ctl:AcrylicMenu>
+
+        <!--
+            三级菜单：虚拟屏配置（v1.2.60），从「虚拟屏」项向右展开。
+            点击项 = 下发到被控端（走 Control 命令），被控端持久化并即时重建管线。
+            Tag 约定："r" 前缀=分辨率（WxH 或 0x0=跟随），"s" 前缀=缩放百分比（0=跟随）。
+        -->
+        <ctl:AcrylicMenu x:Name="VdMenu" Style="{StaticResource AcrylicMenu}"
+                         Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Top"
+                         RenderTransformOrigin="0,0" MinWidth="184">
+            <StackPanel>
+                <TextBlock Text="分辨率" Margin="12,6,12,2" Style="{StaticResource HudLabel}"
+                           Foreground="{StaticResource HudTextTertiary}"
+                           FontSize="{StaticResource FontMicro}" />
+                <ContentControl Style="{StaticResource AcrylicMenuItem}" Tag="r0x0" MouseLeftButtonUp="OnVdConfigClick">
+                    <TextBlock Text="跟随当前" Style="{StaticResource HudLabel}" Foreground="{StaticResource HudText}" />
+                </ContentControl>
+                <ContentControl Style="{StaticResource AcrylicMenuItem}" Tag="r1280x800" MouseLeftButtonUp="OnVdConfigClick">
+                    <TextBlock Text="1280 × 800" Style="{StaticResource HudLabel}" Foreground="{StaticResource HudText}" />
+                </ContentControl>
+                <ContentControl Style="{StaticResource AcrylicMenuItem}" Tag="r1600x900" MouseLeftButtonUp="OnVdConfigClick">
+                    <TextBlock Text="1600 × 900" Style="{StaticResource HudLabel}" Foreground="{StaticResource HudText}" />
+                </ContentControl>
+                <ContentControl Style="{StaticResource AcrylicMenuItem}" Tag="1920x1080" MouseLeftButtonUp="OnVdConfigClick">
+                    <TextBlock Text="1920 × 1080" Style="{StaticResource HudLabel}" Foreground="{StaticResource HudText}" />
+                </ContentControl>
+                <ContentControl Style="{StaticResource AcrylicMenuItem}" Tag="2560x1440" MouseLeftButtonUp="OnVdConfigClick">
+                    <TextBlock Text="2560 × 1440" Style="{StaticResource HudLabel}" Foreground="{StaticResource HudText}" />
+                </ContentControl>
+                <Border Height="1" Background="{StaticResource HudBorder}" Margin="6,4" />
+                <TextBlock Text="缩放" Margin="12,2,12,2" Style="{StaticResource HudLabel}"
+                           Foreground="{StaticResource HudTextTertiary}"
+                           FontSize="{StaticResource FontMicro}" />
+                <ContentControl Style="{StaticResource AcrylicMenuItem}" Tag="s0" MouseLeftButtonUp="OnVdConfigClick">
+                    <TextBlock Text="跟随当前" Style="{StaticResource HudLabel}" Foreground="{StaticResource HudText}" />
+                </ContentControl>
+                <ContentControl Style="{StaticResource AcrylicMenuItem}" Tag="s100" MouseLeftButtonUp="OnVdConfigClick">
+                    <TextBlock Text="100%" Style="{StaticResource HudLabel}" Foreground="{StaticResource HudText}" />
+                </ContentControl>
+                <ContentControl Style="{StaticResource AcrylicMenuItem}" Tag="s125" MouseLeftButtonUp="OnVdConfigClick">
+                    <TextBlock Text="125%" Style="{StaticResource HudLabel}" Foreground="{StaticResource HudText}" />
+                </ContentControl>
+                <ContentControl Style="{StaticResource AcrylicMenuItem}" Tag="s150" MouseLeftButtonUp="OnVdConfigClick">
+                    <TextBlock Text="150%" Style="{StaticResource HudLabel}" Foreground="{StaticResource HudText}" />
+                </ContentControl>
+                <ContentControl Style="{StaticResource AcrylicMenuItem}" Tag="s200" MouseLeftButtonUp="OnVdConfigClick">
+                    <TextBlock Text="200%" Style="{StaticResource HudLabel}" Foreground="{StaticResource HudText}" />
                 </ContentControl>
             </StackPanel>
         </ctl:AcrylicMenu>
