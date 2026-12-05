@@ -9,19 +9,20 @@ namespace RemoteDesk.Core.Session;
 /// 延迟数秒——正是「输入延迟好几秒、RTT 1000ms+」的根因。UDP 没有 TCP 那样的
 /// 拥塞控制，必须自己在应用层做。
 ///
-/// 算法（LEDBAT 思路）：
+/// 算法（LEDBAT 思路，v1.2.52 调参）：
 ///   · 令牌桶按当前速率回填，突发容量 = 速率 × 100ms；预算不足时调用方跳过本帧
 ///    （画面管线跳过时不采集不差分，块基准不推进，不会丢块/黑块）；
+///     用户正在操作时的反馈帧可走 TryConsumeInteractive 有限透支，保证不被饿死；
 ///   · 每 250ms 一次 RTT 探测（见 UdpHoleChannel），排队延迟 = RTT − 基础RTT：
-///     高于目标（120ms）说明链路开始积压 → 降速 30%；低于目标一半 → 升速 25%。
+///     连续 2 个样本高于目标（250ms）才降速 25%；低于目标一半 → 升速 25%。
 ///
 /// 时间由调用方注入（nowMs），纯函数式推进，可离线单测。
 /// 所有状态在锁内变更：调用方是画面循环与 UDP 收包线程，频率极低，锁无竞争。
 /// </summary>
 public sealed class MediaPacer
 {
-    /// <summary>速率下限：250KB/s（≈2Mbps），再慢也保证基础画质可用。</summary>
-    public const long MinRateBps = 250_000;
+    /// <summary>速率下限：500KB/s（≈4Mbps，50KB 帧也能跑 10fps），保证交互可用。</summary>
+    public const long MinRateBps = 500_000;
 
     /// <summary>速率上限：8MB/s（≈64Mbps），好链路（局域网/千兆）打满也不超过它。</summary>
     public const long MaxRateBps = 8_000_000;
@@ -32,8 +33,16 @@ public sealed class MediaPacer
     /// <summary>突发容量系数：桶容量 = 当前速率 × 100ms，允许一次整帧（≤60KB）突发。</summary>
     public const int BurstMs = 100;
 
-    /// <summary>排队延迟目标：RTT 超过基础值 120ms 即判定链路积压。</summary>
-    public const double QueueDelayTargetMs = 120;
+    /// <summary>
+    /// 排队延迟目标：RTT 超过基础值 250ms 即判定链路积压（v1.2.52 由 120ms 放宽）。
+    /// 现场教训：家宽/WiFi 链路 RTT 抖动 50~150ms 是常态，120ms 阈值把正常波动
+    /// 全部误判成拥塞——速率几个样本内被打到下限，画面只剩几 fps，操作反馈帧
+    /// 也发不出（用户感知：「延迟低但很卡、鼠标不灵活」）。
+    /// </summary>
+    public const double QueueDelayTargetMs = 250;
+
+    /// <summary>连续多少个坏样本才真正降速：单次 RTT 尖峰不该触发降速（迟滞）。</summary>
+    public const int BadStreakToDrop = 2;
 
     private readonly object _gate = new();
     private long _rate = InitialRateBps;
@@ -41,6 +50,7 @@ public sealed class MediaPacer
     private long _lastRefillMs;
     private double _baseRttMs;
     private double _lastRttMs;
+    private int _badStreak;
 
     /// <summary>当前发送速率（字节/秒）。诊断用。</summary>
     public long RateBytesPerSec { get { lock (_gate) return _rate; } }
@@ -62,6 +72,24 @@ public sealed class MediaPacer
         }
     }
 
+    /// <summary>
+    /// 交互帧（用户正在操作时的画面反馈）专用取预算（v1.2.52）。
+    /// 允许有限透支：桶可借到 -(max(64KB, 速率×150ms))，保证操作反馈帧不被
+    /// 常规预算饿死——「点了没反应」比画面晚一帧糟糕得多。透支上限随速率收缩，
+    /// 链路真拥塞时（速率降）可透支量也同步变小，不会失控。
+    /// </summary>
+    public bool TryConsumeInteractive(long bytes, long nowMs)
+    {
+        lock (_gate)
+        {
+            Refill(nowMs);
+            var floor = -Math.Max(64 * 1024, _rate * 150 / 1000.0);
+            if (_tokens - bytes < floor) return false;
+            _tokens -= bytes;
+            return true;
+        }
+    }
+
     /// <summary>喂入一个 RTT 样本（毫秒），按排队延迟调整速率。</summary>
     public void OnRttSample(double rttMs, long nowMs)
     {
@@ -76,13 +104,24 @@ public sealed class MediaPacer
             var queue = rttMs - _baseRttMs;
             if (queue > QueueDelayTargetMs)
             {
-                _rate = Math.Max(MinRateBps, (long)(_rate * 0.7));
-                // 积压时不给突发余量，立即收紧
-                _tokens = Math.Min(_tokens, Burst());
+                // 迟滞（v1.2.52）：连续 2 个坏样本才降速。250ms 一个样本，
+                // 单次 WiFi/家宽抖动不再把速率打下去；降幅 30%→25%。
+                _badStreak++;
+                if (_badStreak >= BadStreakToDrop)
+                {
+                    _rate = Math.Max(MinRateBps, (long)(_rate * 0.75));
+                    _badStreak = 0;
+                    // 积压时不给突发余量，立即收紧
+                    _tokens = Math.Min(_tokens, Burst());
+                }
             }
-            else if (queue < QueueDelayTargetMs / 2)
+            else
             {
-                _rate = Math.Min(MaxRateBps, (long)(_rate * 1.25));
+                _badStreak = 0;
+                if (queue < QueueDelayTargetMs / 2)
+                {
+                    _rate = Math.Min(MaxRateBps, (long)(_rate * 1.25));
+                }
             }
         }
     }

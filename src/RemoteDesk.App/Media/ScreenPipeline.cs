@@ -391,21 +391,38 @@ public sealed class ScreenPipeline : IDisposable
                 var due = now - lastFrameAt >= interval;
                 if (!due && !forceKeyframe) continue;
 
-                lastFrameAt = now;
-                if (forced) Volatile.Write(ref _forceFrame, false);
-
                 var session = _session;
                 if (session is null) break;
 
-                // 拥塞控制闸门（v1.2.50）：UDP 直连时按令牌桶预算发帧。预算不足就跳过
-                // 本 tick——不采集不差分，块基准不推进，下一 tick 内容变化仍会被检出，
-                // 所以限流不会丢块/黑块。关键帧绕过闸门：它强制走中继（可靠通道），
-                // 且路由切换后的画布重建不能被限流拖住。
-                if (!forceKeyframe &&
-                    !session.TryConsumeMediaBudget(Math.Max(8 * 1024, _lastFrameBytes)))
+                // 拥塞控制闸门（v1.2.50，v1.2.52 调整）：UDP 直连时按令牌桶预算发帧。
+                // 预算不足就跳过本 tick——不采集不差分，块基准不推进，下一 tick 内容
+                // 变化仍会被检出，所以限流不会丢块/黑块。关键帧绕过闸门：它强制走
+                // 中继（可靠通道），且路由切换后的画布重建不能被限流拖住。
+                //
+                // v1.2.52 两个改动：
+                //   1. 闸门放在 lastFrameAt 推进**之前**：被拒时下一 tick（8ms 后）
+                //      立即重试，不再白等一个完整帧间隔；
+                //   2. 用户正在操作（interactive）且距上次成功发送超过 60ms 时，
+                //      反馈帧走交互旁路（有限透支）——画面限流不能把操作反馈饿死，
+                //      那是「鼠标点了没反应、不跟手」的直接原因。
+                if (!forceKeyframe)
                 {
-                    continue;
+                    // 预支量 = max(8KB, 上一帧实际字节)，封顶 128KB：路由切换后
+                    // _lastFrameBytes 可能残留整屏关键帧的大小，把预算预支成负数
+                    // 会让切换后的常规帧长时间发不出去。
+                    var budget = Math.Max(8 * 1024, Math.Min(_lastFrameBytes, 128 * 1024));
+                    if (!session.TryConsumeMediaBudget(budget))
+                    {
+                        if (!(interactive && now - _lastFrameSentAt > 60 &&
+                              session.TryConsumeInteractiveMedia(budget)))
+                        {
+                            continue;
+                        }
+                    }
                 }
+
+                lastFrameAt = now;
+                if (forced) Volatile.Write(ref _forceFrame, false);
 
                 if (!_source.Capture(needsPixels: true))
                 {

@@ -361,6 +361,13 @@ public sealed class RemoteSession : IAsyncDisposable
     public bool TryConsumeMediaBudget(long bytes)
         => _udp is not { IsStableActive: true } || _pacer.TryConsume(bytes, Environment.TickCount64);
 
+    /// <summary>
+    /// 交互反馈帧专用预算（v1.2.52）：允许有限透支（见 MediaPacer.TryConsumeInteractive）。
+    /// 用户正在操作时的画面反馈帧优先于常规帧率——「点了没反应」比画面慢一帧糟糕得多。
+    /// </summary>
+    public bool TryConsumeInteractiveMedia(long bytes)
+        => _udp is not { IsStableActive: true } || _pacer.TryConsumeInteractive(bytes, Environment.TickCount64);
+
     private void OnUdpFrame(byte[] frame)
     {
         UdpFrameCount++;

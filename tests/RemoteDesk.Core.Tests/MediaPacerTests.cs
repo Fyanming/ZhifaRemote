@@ -50,14 +50,26 @@ public class MediaPacerTests
     }
 
     [Fact]
-    public void QueueDelay_RateDrops()
+    public void SingleRttSpike_DoesNotDropRate()
     {
         var pacer = new MediaPacer();
         // 建立基础 RTT（该样本同时触发升速 ×1.25）
         pacer.OnRttSample(30, nowMs: 0);
-        // 排队延迟 170ms > 目标 120ms → 降速 30%
-        pacer.OnRttSample(200, nowMs: 250);
-        Assert.Equal((long)(MediaPacer.InitialRateBps * 1.25 * 0.7), pacer.RateBytesPerSec);
+        // 单次尖峰（WiFi/家宽抖动常态）：queue=270 > 250，但只有 1 个坏样本 → 不降速
+        pacer.OnRttSample(300, nowMs: 250);
+        Assert.Equal((long)(MediaPacer.InitialRateBps * 1.25), pacer.RateBytesPerSec);
+    }
+
+    [Fact]
+    public void QueueDelay_TwoConsecutiveBadSamples_Drops()
+    {
+        var pacer = new MediaPacer();
+        pacer.OnRttSample(30, nowMs: 0);
+        // 第一个坏样本只记 streak
+        pacer.OnRttSample(300, nowMs: 250);
+        // 第二个连续坏样本才真正降速 ×0.75
+        pacer.OnRttSample(300, nowMs: 500);
+        Assert.Equal((long)(MediaPacer.InitialRateBps * 1.25 * 0.75), pacer.RateBytesPerSec);
     }
 
     [Fact]
@@ -68,6 +80,18 @@ public class MediaPacerTests
         for (var i = 0; i < 50; i++)
             pacer.OnRttSample(1000, nowMs: 250 + i * 250); // 持续严重排队
         Assert.Equal(MediaPacer.MinRateBps, pacer.RateBytesPerSec);
+    }
+
+    [Fact]
+    public void InteractiveBudget_AllowsOverdraft_ButNotUnbounded()
+    {
+        var pacer = new MediaPacer();
+        // 常规预算不足
+        Assert.False(pacer.TryConsume(800_000, nowMs: 0));
+        // 交互旁路允许透支（下限 -max(64KB, 速率×150ms) = -225KB）
+        Assert.True(pacer.TryConsumeInteractive(300_000, nowMs: 0));
+        // 透支也有底：超过 -225KB 就拒绝
+        Assert.False(pacer.TryConsumeInteractive(200_000, nowMs: 0));
     }
 }
 
