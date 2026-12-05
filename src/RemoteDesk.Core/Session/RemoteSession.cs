@@ -284,8 +284,32 @@ public sealed class RemoteSession : IAsyncDisposable
             MediaRouteChanged?.Invoke(MediaRoute);
             UdpRouteChanged?.Invoke(active);
         };
+        // RTT 采样 → MediaPacer（v1.2.50 拥塞控制）。非 UdpHoleChannel 的实现没有探测循环，
+        // 此时 pacer 收不到样本、速率停在初始值，仍然比「完全不设防」好。
+        if (udp is UdpHoleChannel hole) hole.RttMeasured += OnUdpRttSample;
         MediaRouteChanged?.Invoke(MediaRoute);
     }
+
+    /// <summary>UDP 媒体通道的发送预算（v1.2.50 拥塞控制），见 <see cref="MediaPacer"/>。</summary>
+    private readonly MediaPacer _pacer = new();
+
+    /// <summary>喂入 UDP 路径的 RTT 样本（由 UdpHoleChannel 的探测循环驱动）。</summary>
+    public void OnUdpRttSample(double rttMs) => _pacer.OnRttSample(rttMs, Environment.TickCount64);
+
+    /// <summary>当前媒体发送速率与 RTT（诊断用）。</summary>
+    public (long RateBytesPerSec, double RttMs, double BaseRttMs) MediaPacerState
+    {
+        get { var (last, @base) = _pacer.Rtt; return (_pacer.RateBytesPerSec, last, @base); }
+    }
+
+    /// <summary>
+    /// 画面管线发帧前取发送预算（v1.2.50）。只在「UDP 稳定激活」时限速：
+    /// 中继走 WebSocket/TCP，自带拥塞控制，直接放行。
+    /// 返回 false 表示预算不足，管线应跳过本帧——不采集、不差分，块基准不推进，
+    /// 下一 tick 内容变化仍会被检出，所以跳帧不会产生黑块。
+    /// </summary>
+    public bool TryConsumeMediaBudget(long bytes)
+        => _udp is not { IsStableActive: true } || _pacer.TryConsume(bytes, Environment.TickCount64);
 
     private void OnUdpFrame(byte[] frame)
     {

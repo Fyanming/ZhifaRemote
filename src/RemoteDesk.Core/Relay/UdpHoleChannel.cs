@@ -38,10 +38,28 @@ namespace RemoteDesk.Core.Relay;
 public sealed class UdpHoleChannel : IUdpDataChannel
 {
     /// <summary>打洞探针（固定 8 字节），用于区分探针与业务分片。</summary>
-    private static readonly byte[] Magic = { 0xD1, 0x5A, 0x3C, 0x7E, 0xA9, 0x04, 0xB2, 0x6F };
+    public static readonly byte[] Magic = { 0xD1, 0x5A, 0x3C, 0x7E, 0xA9, 0x04, 0xB2, 0x6F };
 
     /// <summary>探针 ACK：Magic + 0x01。表示「我已经收到过你的包」。老端不认，只会当垃圾分片丢弃。</summary>
-    private static readonly byte[] MagicAck = { 0xD1, 0x5A, 0x3C, 0x7E, 0xA9, 0x04, 0xB2, 0x6F, 0x01 };
+    public static readonly byte[] MagicAckBytes = { 0xD1, 0x5A, 0x3C, 0x7E, 0xA9, 0x04, 0xB2, 0x6F, 0x01 };
+    private static readonly byte[] MagicAck = MagicAckBytes;
+
+    /// <summary>
+    /// RTT 探测数据报长度：Magic(8) + kind(1) + tick(8) = 17 字节（v1.2.50）。
+    /// kind 0x02 = 探测请求（收方立即原样回 0x03 + 同一 tick）；0x03 = 应答，
+    /// 发方用「本机TickCount64 − tick」得到 RTT 样本，喂给 <see cref="MediaPacer"/>。
+    /// 应答在接收循环里同步回发，不进业务泵——测量值只包含网络与 OS 缓冲排队，
+    /// 这正是拥塞控制需要观测的信号。
+    /// </summary>
+    public const int RttProbeSize = 8 + 1 + 8;
+    private const byte RttProbeKind = 0x02;
+    private const byte RttReplyKind = 0x03;
+
+    /// <summary>RTT 探测间隔：4 样本/秒，速率自适应足够灵敏，流量可忽略。</summary>
+    private static readonly TimeSpan RttProbeInterval = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>收到一个 RTT 应答（毫秒）。RemoteSession 订阅后喂给 MediaPacer。</summary>
+    public event Action<double>? RttMeasured;
 
     /// <summary>端口预测：向上探测的端口数。对称 NAT 顺序分配时，实际端口几乎都落在 +1..+64。</summary>
     public const int PredictUpSpan = 64;
@@ -296,7 +314,46 @@ public sealed class UdpHoleChannel : IUdpDataChannel
         if (!IsActive) return false;
 
         _keepAliveLoop = Task.Run(() => KeepAliveLoopAsync(_cts!.Token));
+        _rttProbeLoop = Task.Run(() => RttProbeLoopAsync(_cts!.Token));
         return true;
+    }
+
+    private Task? _rttProbeLoop;
+
+    /// <summary>构造一个 RTT 探测数据报（kind 0x02 请求 / 0x03 应答，均携带原 tick）。</summary>
+    public static byte[] BuildRttProbe(byte kind)
+    {
+        var buf = new byte[RttProbeSize];
+        Array.Copy(Magic, buf, Magic.Length);
+        buf[Magic.Length] = kind;
+        BinaryPrimitives.WriteInt64LittleEndian(buf.AsSpan(Magic.Length + 1), Environment.TickCount64);
+        return buf;
+    }
+
+    /// <summary>
+    /// RTT 探测循环：每 250ms 发一枚 17 字节探测，对端在接收循环里同步回应答。
+    /// RTT 高于基础值的部分 = 路径上的排队延迟——拥塞控制（MediaPacer）的信号源。
+    /// </summary>
+    private async Task RttProbeLoopAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(RttProbeInterval);
+        var probe = BuildRttProbe(RttProbeKind);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                var remote = _remote;
+                if (remote is null) continue;
+                try
+                {
+                    await _socket.SendToAsync(probe, SocketFlags.None, remote, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { return; }
+                catch (SocketException) { /* 单次失败忽略 */ }
+                catch (ObjectDisposedException) { return; }
+            }
+        }
+        catch (OperationCanceledException) { }
     }
 
     /// <summary>发一枚探针。已收到过对端的包时带 ACK 标记，让对方知道「我看见你了」。</summary>
@@ -432,6 +489,32 @@ public sealed class UdpHoleChannel : IUdpDataChannel
         var data = buffer.AsSpan(0, count);
         if (data.Length >= Magic.Length && data[..Magic.Length].SequenceEqual(Magic))
         {
+            // RTT 探测（v1.2.50）：请求立即原样应答（带同一 tick），应答在本端算出 RTT 样本。
+            // 双向都算健康证据：RTT 探测能走通就证明链路往返可达（裸探针不算的规则不受影响）。
+            if (data.Length >= RttProbeSize && data[Magic.Length] is RttProbeKind or RttReplyKind)
+            {
+                Interlocked.Exchange(ref _lastHealthyTick, Environment.TickCount64);
+                var tick = BinaryPrimitives.ReadInt64LittleEndian(data[(Magic.Length + 1)..]);
+                if (data[Magic.Length] == RttProbeKind)
+                {
+                    var reply = new byte[RttProbeSize];
+                    Array.Copy(Magic, reply, Magic.Length);
+                    reply[Magic.Length] = RttReplyKind;
+                    BinaryPrimitives.WriteInt64LittleEndian(reply.AsSpan(Magic.Length + 1), tick);
+                    var target = from;
+                    _ = Task.Run(async () =>
+                    {
+                        try { await _socket.SendToAsync(reply, SocketFlags.None, target).ConfigureAwait(false); }
+                        catch { /* 尽力而为 */ }
+                    });
+                }
+                else
+                {
+                    RttMeasured?.Invoke(Math.Max(0, Environment.TickCount64 - tick));
+                }
+                return true;
+            }
+
             CoreLog.Debug($"[udp] 收到探针/ACK {count}B from {from}（当前对端 {_remote?.ToString() ?? "无"}，已确认={_confirmed}）");
             // 探针（8 字节）或 ACK（9 字节）。
             //
@@ -578,6 +661,7 @@ public sealed class UdpHoleChannel : IUdpDataChannel
         try { _cts?.Cancel(); } catch { /* ignore */ }
         if (_receiveLoop is not null) { try { await _receiveLoop.ConfigureAwait(false); } catch { } }
         if (_keepAliveLoop is not null) { try { await _keepAliveLoop.ConfigureAwait(false); } catch { } }
+        if (_rttProbeLoop is not null) { try { await _rttProbeLoop.ConfigureAwait(false); } catch { } }
         try { _socket.Dispose(); } catch { /* ignore */ }
         _cts?.Dispose();
     }

@@ -394,6 +394,19 @@ public sealed class ScreenPipeline : IDisposable
                 lastFrameAt = now;
                 if (forced) Volatile.Write(ref _forceFrame, false);
 
+                var session = _session;
+                if (session is null) break;
+
+                // 拥塞控制闸门（v1.2.50）：UDP 直连时按令牌桶预算发帧。预算不足就跳过
+                // 本 tick——不采集不差分，块基准不推进，下一 tick 内容变化仍会被检出，
+                // 所以限流不会丢块/黑块。关键帧绕过闸门：它强制走中继（可靠通道），
+                // 且路由切换后的画布重建不能被限流拖住。
+                if (!forceKeyframe &&
+                    !session.TryConsumeMediaBudget(Math.Max(8 * 1024, _lastFrameBytes)))
+                {
+                    continue;
+                }
+
                 if (!_source.Capture(needsPixels: true))
                 {
                     _lastCaptureOk = false;
@@ -428,11 +441,7 @@ public sealed class ScreenPipeline : IDisposable
                 forceKeyframe = false;
 
                 // 会话可能刚好在这一帧编码期间被对端关闭（_session 被 Stop() 置空）。
-                // 直接读字段会 NRE —— 现场日志里那串
-                // 「画面单帧异常 Object reference not set ... ScreenPipeline.LoopAsync」
-                // 就是它：异常被吞掉、循环继续，但用户看到的是断线瞬间的黑屏卡顿。
-                var session = _session;
-                if (session is null) break;
+                // session 在闸门处已取出并判空，这里直接用。
 
                 // 流式编码 + 发送（v1.2.49）：每装满一个包立刻发出去，不等整帧编完。
                 // 旧实现（BuildPackets）要把首帧全量的 ~1000 个块全部 JPEG 编码完
