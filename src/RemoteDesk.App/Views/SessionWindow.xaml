@@ -27,9 +27,14 @@
         <!-- ===================== 0. 画面层 ===================== -->
         <Grid x:Name="ScreenLayer">
             <!-- Cursor="None"：不显示本机箭头。远端光标由独立的 RemoteCursorLayer 用本机合成画，
-                 走控制帧（90Hz）而非画面块，才能真正跟手、不受画面帧率拖累。 -->
+                 走控制帧（90Hz）而非画面块，才能真正跟手、不受画面帧率拖累。
+                 IsInputMethodEnabled=False（v1.2.54）：画面区禁用本机输入法——
+                 ①中文 IME 在控制端组合按键会把 KeyDown 吃成 ImeProcessed，按键根本没转发
+                   到被控端（"键盘打不出字"）；②组合下划线画在画面焦点处，就是
+                   "鼠标下面多出一条线"。禁用后按键以原始 VK 转发，中文由被控端自己的
+                   输入法组合（与物理键盘同路径）。终端/文件面板的输入框不受影响。 -->
             <Grid x:Name="MouseArea" Background="Transparent" Focusable="True" ClipToBounds="True"
-                  Cursor="None">
+                  Cursor="None" InputMethod.IsInputMethodEnabled="False">
                 <Image x:Name="ScreenImage" Stretch="Uniform"
                        RenderOptions.BitmapScalingMode="HighQuality" />
             </Grid>

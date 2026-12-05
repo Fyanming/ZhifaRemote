@@ -48,6 +48,7 @@ public sealed class SessionCoordinator : IAsyncDisposable
     // 输入诊断计数（v1.2.47）：现场区分「输入没到 / 没注入 / 注入慢」。
     private long _inputFrames;
     private long _inputMoves;
+    private long _inputKeys;
 
     /// <summary>本会话是否由本应用关闭了物理显示器（结束时必须恢复，否则用户面对黑屏）。</summary>
     private bool _privacyScreenActive;
@@ -304,15 +305,22 @@ public sealed class SessionCoordinator : IAsyncDisposable
                     // v1.2.47 诊断：输入是「能收到但延迟大」还是「根本没到/没注入」。
                     // 每 50 帧打一行，带注入目标坐标与光标回报计数，现场对一次日志就能定位。
                     var moves = InputEventKind.MouseMove == ev.Kind ? Interlocked.Increment(ref _inputMoves) : 0;
+                    var keys = ev.Kind is InputEventKind.KeyDown or InputEventKind.KeyUp
+                        ? Interlocked.Increment(ref _inputKeys) : 0;
                     var total = Interlocked.Increment(ref _inputFrames);
                     if (total % 50 == 0)
                     {
-                        AppLog.Debug($"输入统计：帧={total} 移动={_inputMoves} "
+                        AppLog.Debug($"输入统计：帧={total} 移动={_inputMoves} 按键={_inputKeys} "
                                      + $"注入移动={InputSink.InjectedMoves} 光标回报={_pipeline?.SentCursorMessages}");
                     }
                     if (moves is > 0 and <= 5)
                     {
                         AppLog.Debug($"注入移动#{moves} 归一化=({ev.X},{ev.Y}) 本机={InputSink.LastInjectedPositionText()}");
+                    }
+                    if (keys is > 0 and <= 5)
+                    {
+                        // 键盘排障锚点：按键是否到达被控端、VK 是多少（控制端 IME 拦截时这里会是 0 增长）
+                        AppLog.Debug($"注入按键#{keys} kind={ev.Kind} vk={ev.VirtualKey}");
                     }
 
                     // 输入一进来就叫醒画面管线：不用再等下一个帧间隔才抓屏。
