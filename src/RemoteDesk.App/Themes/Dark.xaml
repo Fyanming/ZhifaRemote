@@ -1,0 +1,97 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+        深色主题。不是把浅色反相：深色下对比度要靠「表面分层」而不是描边，
+        所以 Border 更暗、Surface 比 Bg 更亮（光源在上）。
+
+        色相跟着浅色走同样的思路：中性色偏一点点暖（不是蓝灰），
+        底色 #14150F 一带偏中性偏暖，和远程画面（通常是冷色调的桌面）并排时
+        会有「画面是冷的，外壳是暖的」的分层，而不是糊成一片。
+
+        强调色提亮到 #6FA8D8：深底上 #2A5B8F 的对比度只有 2.4:1，正文不可读。
+        提亮后保持同一色相（208°），深色下看着是同一个「蓝」，只是亮了一档。
+    -->
+    <Color x:Key="C.Bg">#FF141513</Color>
+    <Color x:Key="C.Surface">#FF1C1D1A</Color>
+    <Color x:Key="C.SurfaceRaised">#FF252622</Color>
+    <Color x:Key="C.SurfaceSunken">#FF0F100E</Color>
+    <Color x:Key="C.SurfaceHover">#FF212220</Color>
+    <Color x:Key="C.Border">#FF2C2D28</Color>
+    <Color x:Key="C.BorderStrong">#FF3D3E37</Color>
+
+    <Color x:Key="C.TextPrimary">#FFF0F0EC</Color>
+    <Color x:Key="C.TextSecondary">#FFA3A49C</Color>
+    <Color x:Key="C.TextTertiary">#FF73746D</Color>
+    <Color x:Key="C.TextOnAccent">#FF0A1520</Color>
+
+    <Color x:Key="C.Accent">#FF6FA8D8</Color>
+    <Color x:Key="C.AccentHover">#FF8ABAE3</Color>
+    <Color x:Key="C.AccentPressed">#FF5A93C4</Color>
+    <Color x:Key="C.AccentSoft">#FF1B2733</Color>
+    <Color x:Key="C.AccentLine">#FF33465A</Color>
+
+    <Color x:Key="C.RowHover">#FF232420</Color>
+    <Color x:Key="C.RowSelected">#FF1B2733</Color>
+    <Color x:Key="C.RowPressed">#FF22323F</Color>
+
+    <Color x:Key="C.Success">#FF63C88E</Color>
+    <Color x:Key="C.SuccessSoft">#FF15291E</Color>
+    <Color x:Key="C.Warning">#FFDDA748</Color>
+    <Color x:Key="C.WarningSoft">#FF2A2418</Color>
+    <Color x:Key="C.Danger">#FFF0787F</Color>
+    <Color x:Key="C.DangerSoft">#FF2E191B</Color>
+
+    <SolidColorBrush x:Key="Bg" Color="{StaticResource C.Bg}" />
+    <SolidColorBrush x:Key="Surface" Color="{StaticResource C.Surface}" />
+    <SolidColorBrush x:Key="SurfaceRaised" Color="{StaticResource C.SurfaceRaised}" />
+    <SolidColorBrush x:Key="SurfaceSunken" Color="{StaticResource C.SurfaceSunken}" />
+    <SolidColorBrush x:Key="SurfaceHover" Color="{StaticResource C.SurfaceHover}" />
+    <SolidColorBrush x:Key="Border" Color="{StaticResource C.Border}" />
+    <SolidColorBrush x:Key="BorderStrong" Color="{StaticResource C.BorderStrong}" />
+
+    <SolidColorBrush x:Key="TextPrimary" Color="{StaticResource C.TextPrimary}" />
+    <SolidColorBrush x:Key="TextSecondary" Color="{StaticResource C.TextSecondary}" />
+    <SolidColorBrush x:Key="TextTertiary" Color="{StaticResource C.TextTertiary}" />
+    <SolidColorBrush x:Key="TextOnAccent" Color="{StaticResource C.TextOnAccent}" />
+
+    <SolidColorBrush x:Key="Accent" Color="{StaticResource C.Accent}" />
+    <SolidColorBrush x:Key="AccentHover" Color="{StaticResource C.AccentHover}" />
+    <SolidColorBrush x:Key="AccentPressed" Color="{StaticResource C.AccentPressed}" />
+    <SolidColorBrush x:Key="AccentSoft" Color="{StaticResource C.AccentSoft}" />
+    <SolidColorBrush x:Key="AccentLine" Color="{StaticResource C.AccentLine}" />
+
+    <SolidColorBrush x:Key="RowHover" Color="{StaticResource C.RowHover}" />
+    <SolidColorBrush x:Key="RowSelected" Color="{StaticResource C.RowSelected}" />
+    <SolidColorBrush x:Key="RowPressed" Color="{StaticResource C.RowPressed}" />
+
+    <LinearGradientBrush x:Key="SkeletonSheen" StartPoint="0,0" EndPoint="1,0">
+        <GradientStop Color="#00FFFFFF" Offset="0" />
+        <GradientStop Color="#14FFFFFF" Offset="0.5" />
+        <GradientStop Color="#00FFFFFF" Offset="1" />
+    </LinearGradientBrush>
+
+    <SolidColorBrush x:Key="Success" Color="{StaticResource C.Success}" />
+    <SolidColorBrush x:Key="SuccessSoft" Color="{StaticResource C.SuccessSoft}" />
+    <SolidColorBrush x:Key="Warning" Color="{StaticResource C.Warning}" />
+    <SolidColorBrush x:Key="WarningSoft" Color="{StaticResource C.WarningSoft}" />
+    <SolidColorBrush x:Key="Danger" Color="{StaticResource C.Danger}" />
+    <SolidColorBrush x:Key="DangerSoft" Color="{StaticResource C.DangerSoft}" />
+
+    <SolidColorBrush x:Key="Chrome" Color="#F51C1D1A" />
+    <SolidColorBrush x:Key="Scrim" Color="#A6000000" />
+
+    <LinearGradientBrush x:Key="BgWash" StartPoint="0,0" EndPoint="0.6,1">
+        <GradientStop Color="#FF161714" Offset="0" />
+        <GradientStop Color="#FF121310" Offset="1" />
+    </LinearGradientBrush>
+
+    <SolidColorBrush x:Key="SectionRule" Color="#FF3D3E37" />
+
+    <!-- 深色下阴影几乎看不见，反而会把边缘弄脏；改用更高的边框对比 + 极弱阴影 -->
+    <DropShadowEffect x:Key="ShadowSheet" BlurRadius="32" ShadowDepth="10" Direction="270"
+                      Opacity="0.45" Color="#FF000000" RenderingBias="Performance" />
+    <DropShadowEffect x:Key="ShadowFlyout" BlurRadius="18" ShadowDepth="4" Direction="270"
+                      Opacity="0.35" Color="#FF000000" RenderingBias="Performance" />
+
+</ResourceDictionary>

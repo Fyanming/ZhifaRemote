@@ -1,0 +1,19 @@
+<Application x:Class="RemoteDesk.App.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             ShutdownMode="OnExplicitShutdown">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Themes/Tokens.xaml" />
+                <ResourceDictionary Source="Themes/Light.xaml" />
+                <ResourceDictionary Source="Themes/Icons.xaml" />
+                <ResourceDictionary Source="Themes/Controls.xaml" />
+                <ResourceDictionary Source="Themes/Controls.Settings.xaml" />
+                <!-- 工作区材质要排在最后：它引用 Controls.xaml 里的 ButtonBase、主题色，
+                     同时又要能被工作区视图按名覆盖（例如 pure 模式下降级为纯色） -->
+                <ResourceDictionary Source="Themes/Controls.Workspace.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

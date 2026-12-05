@@ -1,0 +1,125 @@
+<Window x:Class="RemoteDesk.App.Views.PortForwardWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="端口映射"
+        Width="600" Height="560" MinWidth="520" MinHeight="480"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource Surface}"
+        Foreground="{DynamicResource TextPrimary}"
+        FontFamily="{StaticResource UiFont}"
+        FontSize="{StaticResource FontBody}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+    <Grid Margin="24,20,24,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,16">
+            <TextBlock Text="端口映射" FontSize="{StaticResource FontHeadline}" FontWeight="SemiBold" />
+            <TextBlock x:Name="SubtitleText" Style="{StaticResource Caption}" Margin="0,6,0,0"
+                       TextWrapping="Wrap"
+                       Text="把被控端本机的端口，映射到这台电脑的本地端口。流量经加密会话转发。" />
+        </StackPanel>
+
+        <!-- 新增规则 -->
+        <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,12">
+            <StackPanel>
+                <TextBlock Text="新增映射" Style="{StaticResource SectionLabel}" Margin="0,0,0,10" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="本机端口" Style="{StaticResource Caption}" Margin="0,0,0,4" />
+                        <TextBox x:Name="LocalPortBox" Style="{StaticResource Field}" MaxLength="5"
+                                 PreviewTextInput="OnPortPreviewInput" ToolTip="在这台电脑上监听的端口" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="1" Text="→" Margin="8,20,8,0"
+                               Foreground="{DynamicResource TextTertiary}" />
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="被控端端口" Style="{StaticResource Caption}" Margin="0,0,0,4" />
+                        <TextBox x:Name="RemotePortBox" Style="{StaticResource Field}" MaxLength="5"
+                                 PreviewTextInput="OnPortPreviewInput" ToolTip="被控端本机的目标端口（需在其白名单内）" />
+                    </StackPanel>
+                    <CheckBox x:Name="LanAccessBox" Grid.Column="4" Content="允许局域网访问"
+                              VerticalAlignment="Bottom" Margin="12,0,0,8"
+                              ToolTip="默认只监听 127.0.0.1；勾选后同一局域网的其它设备也能连这个端口" />
+                    <Button x:Name="AddButton" Grid.Column="5" Content="添加并启动"
+                            Style="{StaticResource PrimaryButton}" Margin="12,0,0,8"
+                            Click="OnAddClick" />
+                </Grid>
+                <TextBlock x:Name="HintText" Style="{StaticResource Caption}" Margin="0,8,0,0"
+                           Foreground="{DynamicResource TextTertiary}" TextWrapping="Wrap"
+                           Text="被控端需要先在「设置 → 安全 → 端口映射」里打开开关，并把目标端口加入白名单。" />
+            </StackPanel>
+        </Border>
+
+        <!-- 规则列表 -->
+        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="0">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <TextBlock Grid.Row="0" Text="已有映射" Style="{StaticResource SectionLabel}" Margin="16,14,16,6" />
+                <ListBox x:Name="RulesList" Grid.Row="1" Background="Transparent" BorderThickness="0"
+                         Margin="6,0,6,6" SelectionMode="Single"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Grid Margin="6,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}"
+                                               Foreground="{DynamicResource TextSecondary}" Margin="0,3,0,0" />
+                                </StackPanel>
+                                <Border Grid.Column="1" CornerRadius="9" Padding="9,3" VerticalAlignment="Center"
+                                        Background="{Binding StatusFill}">
+                                    <TextBlock Text="{Binding StatusText}" FontSize="{StaticResource FontMicro}"
+                                               Foreground="{Binding StatusInk}" />
+                                </Border>
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock x:Name="EmptyText" Grid.Row="1" Text="还没有映射规则"
+                           Foreground="{DynamicResource TextTertiary}" HorizontalAlignment="Center"
+                           VerticalAlignment="Center" IsHitTestVisible="False" />
+            </Grid>
+        </Border>
+
+        <!-- 底部操作 -->
+        <Grid Grid.Row="3" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="StatusText" Style="{StaticResource Caption}"
+                       Foreground="{DynamicResource TextTertiary}" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button x:Name="StartButton" Content="启动" Style="{StaticResource SecondaryButton}"
+                        Click="OnStartClick" Margin="0,0,8,0" />
+                <Button x:Name="StopButton" Content="停止" Style="{StaticResource SecondaryButton}"
+                        Click="OnStopClick" Margin="0,0,8,0" />
+                <Button x:Name="DeleteButton" Content="删除" Style="{StaticResource DangerButton}"
+                        Click="OnDeleteClick" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

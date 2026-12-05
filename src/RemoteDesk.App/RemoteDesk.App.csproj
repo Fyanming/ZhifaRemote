@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>false</UseWindowsForms>
+    <RootNamespace>RemoteDesk.App</RootNamespace>
+    <AssemblyName>zhifa</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <Platforms>AnyCPU</Platforms>
+    <!-- 单文件发布时不要把整个 .NET 塞进去：远程软件体积越小越好分发 -->
+    <PublishSingleFile>false</PublishSingleFile>
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RemoteDesk.Core\RemoteDesk.Core.csproj" />
+  </ItemGroup>
+
+  <!-- Desktop Duplication API 抓屏（GPU 侧取帧，远胜 GDI BitBlt 的 CPU 拷贝）。
+       SharpDX 是这套 COM 接口最成熟的托管封装；DT0 只在这三个包，不引入庞大依赖。
+       GDI 抓屏仍保留为回退：混合显卡/RDP 会话下 DXGI 可能返回 DXGI_ERROR_UNSUPPORTED。 -->
+  <ItemGroup>
+    <PackageReference Include="SharpDX" Version="4.2.0" />
+    <PackageReference Include="SharpDX.Direct3D11" Version="4.2.0" />
+    <PackageReference Include="SharpDX.DXGI" Version="4.2.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="Assets\app.ico" Condition="!Exists('Assets\app.ico')" />
+  </ItemGroup>
+
+</Project>

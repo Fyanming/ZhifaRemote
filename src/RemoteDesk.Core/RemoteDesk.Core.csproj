@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Core 刻意不引用 WPF：抓屏与 JPEG 编码在 App 层用接口注入。
+    这样这一层可以在 Linux 上编译并跑单元测试，帧编解码、加密、分片这些
+    最容易出错的部分能在交付前被真实执行验证，而不是只靠肉眼看代码。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>RemoteDesk.Core</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <!-- 让单元测试能覆盖 STUN 反射地址解析等 internal 核心逻辑 -->
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>RemoteDesk.Core.Tests</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+</Project>

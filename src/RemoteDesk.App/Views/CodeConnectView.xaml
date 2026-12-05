@@ -1,0 +1,85 @@
+<UserControl x:Class="RemoteDesk.App.Views.CodeConnectView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!--
+        设备码连接。9 位码 + 自定义密码，不需要账号。
+        码输入框用等宽字体、居中、自动插空格，让用户能一眼核对这三组数字。
+    -->
+    <Grid Background="{DynamicResource Bg}">
+        <Border Width="420" VerticalAlignment="Center" HorizontalAlignment="Center">
+            <StackPanel>
+                <Button x:Name="BackButton" Style="{StaticResource GhostButton}"
+                        HorizontalAlignment="Left" Padding="8,4" Margin="-8,0,0,0"
+                        Click="OnBackClick">
+                    <StackPanel Orientation="Horizontal">
+                        <Path Data="M8,2 L3,7 L8,12 M3,7 H13"
+                              Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.5"
+                              Stretch="Uniform" Width="12" Height="12" VerticalAlignment="Center"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                        <TextBlock Text="返回" Margin="6,0,0,0" FontSize="{StaticResource FontCaption}"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+
+                <TextBlock Text="输入设备码" Style="{StaticResource Display}" Margin="0,20,0,0" />
+                <TextBlock Text="在被控端「设置 → 本机」里可以找到 9 位设备码，以及你为它设置的连接密码。"
+                           Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,6,0,0" />
+
+                <StackPanel Margin="0,28,0,0">
+                    <TextBlock Text="设备码" Style="{StaticResource SectionLabel}" />
+                    <TextBox x:Name="CodeBox" Style="{StaticResource CodeField}"
+                             MaxLength="11" TextChanged="OnCodeChanged" KeyDown="OnKeyDown" />
+                    <TextBlock x:Name="CodeHint" Style="{StaticResource Caption}" Margin="0,6,0,0"
+                               Text="9 位数字" />
+
+                    <TextBlock Text="连接密码" Style="{StaticResource SectionLabel}" Margin="0,16,0,8" />
+                    <PasswordBox x:Name="PassBox" Style="{StaticResource PasswordBoxStyle}"
+                                 Tag="该设备的连接密码" KeyDown="OnKeyDown" />
+
+                    <CheckBox x:Name="RememberBox" Content="记住这台设备（只保存设备码）"
+                              Margin="0,14,0,0" FontSize="{StaticResource FontBodySmall}"
+                              Foreground="{DynamicResource TextSecondary}" />
+
+                    <TextBlock x:Name="ErrorText" Style="{StaticResource Secondary}"
+                               Foreground="{DynamicResource Danger}" TextWrapping="Wrap"
+                               Margin="0,12,0,0" Visibility="Collapsed" />
+
+                    <Button x:Name="ConnectButton" Style="{StaticResource PrimaryButton}"
+                            Margin="0,20,0,0" MinHeight="40" Click="OnConnectClick">
+                        <Grid>
+                            <TextBlock x:Name="ConnectLabel" Text="连接" FontWeight="Bold"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Grid x:Name="ConnectSpinner" Visibility="Collapsed" Width="16" Height="16">
+                                <Ellipse Stroke="{DynamicResource TextOnAccent}" StrokeThickness="2" Opacity="0.28" />
+                                <Path Data="M8,0 A8,8 0 0 1 16,8" Stroke="{DynamicResource TextOnAccent}"
+                                      StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      RenderTransformOrigin="0.5,0.5">
+                                    <Path.RenderTransform>
+                                        <RotateTransform x:Name="SpinnerRotate" />
+                                    </Path.RenderTransform>
+                                </Path>
+                            </Grid>
+                        </Grid>
+                    </Button>
+
+                    <!-- 最近用过的码：只存码不存密码，点一下填回来省去重敲 9 位数 -->
+                    <StackPanel x:Name="RecentPanel" Margin="0,20,0,0" Visibility="Collapsed">
+                        <TextBlock Text="最近连接" Style="{StaticResource SectionLabel}" />
+                        <ItemsControl x:Name="RecentList">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Style="{StaticResource GhostButton}" HorizontalContentAlignment="Left"
+                                            Padding="8,6" Click="OnRecentClick" Tag="{Binding}">
+                                        <TextBlock Text="{Binding}" FontFamily="{StaticResource MonoFont}"
+                                                   FontSize="{StaticResource FontBodySmall}"
+                                                   Foreground="{DynamicResource TextSecondary}" />
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

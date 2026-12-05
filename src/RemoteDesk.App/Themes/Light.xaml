@@ -1,0 +1,121 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+        浅色主题。颜色语义化命名，页面只引用语义（Surface / TextPrimary / Accent…），
+        这样深色主题只要替换本文件即可，页面不用改一行。
+
+        ── 色相是怎么定的 ──
+        这个产品做的事是「把另一台机器的画面搬到眼前」，用户长时间盯着屏幕边缘。
+        所以底色不能是纯白（刺眼）也不能是冷灰（像后台管理系统）。
+
+        中性色走「纸」：极轻微偏暖（#F7F7F5 一带），色相差控制在 2° 内，
+        不至于看出黄，但和纯白卡片并排放时会有「卡片浮在纸上」的层次。
+
+        强调色走「青灰蓝」#2A5B8F 而不是系统蓝 #007AFF：
+          · 系统蓝在远程画面旁边太吵，HUD 叠上去会抢注意力
+          · 这个蓝更沉，做大面积按钮不累眼，做小面积指示也够清楚
+          · 它在暖底上的对比度是 6.1:1，正文与按钮文字都安全
+
+        语义色只表达状态，绝不做装饰。成功/警告/危险各只出现在它该出现的位置。
+    -->
+
+    <!-- ============ 中性：纸与墨 ============ -->
+    <Color x:Key="C.Bg">#FFF7F7F5</Color>
+    <Color x:Key="C.Surface">#FFFFFFFF</Color>
+    <Color x:Key="C.SurfaceRaised">#FFFFFFFF</Color>
+    <Color x:Key="C.SurfaceSunken">#FFF1F1EE</Color>
+    <Color x:Key="C.SurfaceHover">#FFF4F4F1</Color>
+    <Color x:Key="C.Border">#FFE6E6E1</Color>
+    <Color x:Key="C.BorderStrong">#FFD4D4CE</Color>
+
+    <!-- 三级文字对应三级不透明度感知：主 0.94 / 次 0.62 / 三 0.42 -->
+    <Color x:Key="C.TextPrimary">#FF191A1C</Color>
+    <Color x:Key="C.TextSecondary">#FF5C5F66</Color>
+    <Color x:Key="C.TextTertiary">#FF8E9199</Color>
+    <Color x:Key="C.TextOnAccent">#FFFFFFFF</Color>
+
+    <!-- ============ 强调：青灰蓝 ============ -->
+    <Color x:Key="C.Accent">#FF2A5B8F</Color>
+    <Color x:Key="C.AccentHover">#FF244E7B</Color>
+    <Color x:Key="C.AccentPressed">#FF1D4268</Color>
+    <Color x:Key="C.AccentSoft">#FFECF1F7</Color>
+    <Color x:Key="C.AccentLine">#FFC9D8E6</Color>
+
+    <!-- 列表三态：都是暖灰，与强调色区分开，选中才用蓝 -->
+    <Color x:Key="C.RowHover">#FFF2F2EF</Color>
+    <Color x:Key="C.RowSelected">#FFECF1F7</Color>
+    <Color x:Key="C.RowPressed">#FFE2E9F1</Color>
+
+    <!-- ============ 状态 ============ -->
+    <Color x:Key="C.Success">#FF1F7A4D</Color>
+    <Color x:Key="C.SuccessSoft">#FFE8F3EC</Color>
+    <Color x:Key="C.Warning">#FF92600A</Color>
+    <Color x:Key="C.WarningSoft">#FFFAF0DC</Color>
+    <Color x:Key="C.Danger">#FFB8394A</Color>
+    <Color x:Key="C.DangerSoft">#FFFBEBED</Color>
+
+    <SolidColorBrush x:Key="Bg" Color="{StaticResource C.Bg}" />
+    <SolidColorBrush x:Key="Surface" Color="{StaticResource C.Surface}" />
+    <SolidColorBrush x:Key="SurfaceRaised" Color="{StaticResource C.SurfaceRaised}" />
+    <SolidColorBrush x:Key="SurfaceSunken" Color="{StaticResource C.SurfaceSunken}" />
+    <SolidColorBrush x:Key="SurfaceHover" Color="{StaticResource C.SurfaceHover}" />
+    <SolidColorBrush x:Key="Border" Color="{StaticResource C.Border}" />
+    <SolidColorBrush x:Key="BorderStrong" Color="{StaticResource C.BorderStrong}" />
+
+    <SolidColorBrush x:Key="TextPrimary" Color="{StaticResource C.TextPrimary}" />
+    <SolidColorBrush x:Key="TextSecondary" Color="{StaticResource C.TextSecondary}" />
+    <SolidColorBrush x:Key="TextTertiary" Color="{StaticResource C.TextTertiary}" />
+    <SolidColorBrush x:Key="TextOnAccent" Color="{StaticResource C.TextOnAccent}" />
+
+    <SolidColorBrush x:Key="Accent" Color="{StaticResource C.Accent}" />
+    <SolidColorBrush x:Key="AccentHover" Color="{StaticResource C.AccentHover}" />
+    <SolidColorBrush x:Key="AccentPressed" Color="{StaticResource C.AccentPressed}" />
+    <SolidColorBrush x:Key="AccentSoft" Color="{StaticResource C.AccentSoft}" />
+    <SolidColorBrush x:Key="AccentLine" Color="{StaticResource C.AccentLine}" />
+
+    <SolidColorBrush x:Key="RowHover" Color="{StaticResource C.RowHover}" />
+    <SolidColorBrush x:Key="RowSelected" Color="{StaticResource C.RowSelected}" />
+    <SolidColorBrush x:Key="RowPressed" Color="{StaticResource C.RowPressed}" />
+
+    <!-- 骨架屏高光：从底色到高光再回底色，靠 translateX 扫过，不用动画 width -->
+    <LinearGradientBrush x:Key="SkeletonSheen" StartPoint="0,0" EndPoint="1,0">
+        <GradientStop Color="#00FFFFFF" Offset="0" />
+        <GradientStop Color="#59FFFFFF" Offset="0.5" />
+        <GradientStop Color="#00FFFFFF" Offset="1" />
+    </LinearGradientBrush>
+
+    <SolidColorBrush x:Key="Success" Color="{StaticResource C.Success}" />
+    <SolidColorBrush x:Key="SuccessSoft" Color="{StaticResource C.SuccessSoft}" />
+    <SolidColorBrush x:Key="Warning" Color="{StaticResource C.Warning}" />
+    <SolidColorBrush x:Key="WarningSoft" Color="{StaticResource C.WarningSoft}" />
+    <SolidColorBrush x:Key="Danger" Color="{StaticResource C.Danger}" />
+    <SolidColorBrush x:Key="DangerSoft" Color="{StaticResource C.DangerSoft}" />
+
+    <!--
+        chrome：标题栏与浮层的材质底。
+        WPF 没有真 backdrop-filter，用高不透明度实色近似（配一张极淡的噪声
+        来避免大面积纯色出现色带）。前提是 AllowsTransparency=False，
+        否则整窗走软件渲染，滚动会掉帧。
+    -->
+    <SolidColorBrush x:Key="Chrome" Color="#F5FFFFFF" />
+    <SolidColorBrush x:Key="Scrim" Color="#590F1114" />
+
+    <!--
+        应用背景的「纸面」：一层几乎看不见的斜向渐变，让大面积背景不死板。
+        两端的色差控制在 1.2% 以内 —— 超过这个数，滚动时能看出「渐变在动」。
+    -->
+    <LinearGradientBrush x:Key="BgWash" StartPoint="0,0" EndPoint="0.6,1">
+        <GradientStop Color="#FFF8F8F6" Offset="0" />
+        <GradientStop Color="#FFF5F5F2" Offset="1" />
+    </LinearGradientBrush>
+
+    <!-- 分组标题前的小竖条：全应用统一的一种「签名」，只用在这一个语义上 -->
+    <SolidColorBrush x:Key="SectionRule" Color="#FFC9C9C2" />
+
+    <DropShadowEffect x:Key="ShadowSheet" BlurRadius="28" ShadowDepth="8" Direction="270"
+                      Opacity="0.13" Color="#FF0B1220" RenderingBias="Performance" />
+    <DropShadowEffect x:Key="ShadowFlyout" BlurRadius="16" ShadowDepth="4" Direction="270"
+                      Opacity="0.09" Color="#FF0B1220" RenderingBias="Performance" />
+
+</ResourceDictionary>

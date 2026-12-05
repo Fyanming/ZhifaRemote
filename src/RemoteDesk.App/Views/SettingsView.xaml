@@ -1,0 +1,465 @@
+<UserControl x:Class="RemoteDesk.App.Views.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ctl="clr-namespace:RemoteDesk.App.Controls"
+             xmlns:i="clr-namespace:RemoteDesk.App.Themes">
+
+    <!--
+        设置页。四个 Tab 用 SlidingTabStrip 做指示器滑移（220ms 空间曲线，同时动位置与宽度），
+        面板用交叉淡入 + 8px 方向位移。页面本身由 PageHost 负责
+        「旧页退 150ms ease-in / 新页延迟 90ms 进 200ms ease-out」，
+        这里不再做整页转场，否则两层动画会叠成 600ms 的拖沓感。
+    -->
+    <Grid Background="{DynamicResource Bg}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- 标题 -->
+        <Grid Grid.Row="0" Margin="32,28,32,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Text="设置" Style="{StaticResource Display}" />
+                <TextBlock x:Name="SelfIdText" Style="{StaticResource Caption}" Margin="0,6,0,0" />
+            </StackPanel>
+            <Button Grid.Column="1" Style="{StaticResource GhostButton}"
+                    VerticalAlignment="Center" Click="OnCloseClick">
+                <StackPanel Orientation="Horizontal">
+                    <i:Icon Size="16" PathData="M6 6l12 12 M18 6L6 18"
+                              Foreground="{DynamicResource Accent}" />
+                    <TextBlock Text="完成" FontSize="{StaticResource FontBodySmall}" Margin="6,0,0,0"
+                               Foreground="{DynamicResource Accent}" />
+                </StackPanel>
+            </Button>
+        </Grid>
+
+        <!-- Tab 条 -->
+        <ctl:SlidingTabStrip x:Name="Tabs" Grid.Row="1" Margin="32,20,32,0">
+            <RadioButton x:Name="TabGeneral" Style="{StaticResource TabItem}" Content="常规" GroupName="settings"
+                         Checked="OnTabChecked" />
+            <RadioButton x:Name="TabSecurity" Style="{StaticResource TabItem}" Content="安全" GroupName="settings"
+                         Checked="OnTabChecked" />
+            <RadioButton x:Name="TabQuality" Style="{StaticResource TabItem}" Content="画质" GroupName="settings"
+                         Checked="OnTabChecked" />
+            <RadioButton x:Name="TabNetwork" Style="{StaticResource TabItem}" Content="网络" GroupName="settings"
+                         Checked="OnTabChecked" />
+        </ctl:SlidingTabStrip>
+
+        <Border Grid.Row="1" Height="1" Background="{DynamicResource Border}" Margin="32,0" VerticalAlignment="Bottom" />
+
+        <!-- 面板容器。ClipToBounds 保证 8px 方向位移不会溢出到 Tab 条上 -->
+        <Grid Grid.Row="2" Margin="32,20,32,0" ClipToBounds="True">
+
+            <!-- ===================== 常规 ===================== -->
+            <ScrollViewer x:Name="PanelGeneral" Style="{StaticResource ScrollViewerStyle}"
+                          VerticalScrollBarVisibility="Auto">
+                <StackPanel MaxWidth="560" HorizontalAlignment="Left" Margin="0,0,0,32">
+                    <TextBlock Text="本机" Style="{StaticResource SectionLabel}" />
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="设备名称" Style="{StaticResource Body}" />
+                                <TextBlock Text="别人在设备列表里看到的名字" Style="{StaticResource Caption}"
+                                           Margin="0,2,0,0" />
+                            </StackPanel>
+                            <TextBox x:Name="DeviceNameBox" Style="{StaticResource Field}" Margin="0,12,0,0"
+                                     MaxLength="32" TextChanged="OnDeviceNameChanged" />
+
+                            <ctl:RowSeparator />
+
+                            <ctl:SettingsRow Title="开机自动启动" IconPath="M12 3.4v8.2 M7.4 6.2a7.2 7.2 0 1 0 9.2 0"
+                                             Description="登录 Windows 后自动在后台运行">
+                                <ToggleButton x:Name="StartupSwitch" Style="{StaticResource Switch}"
+                                              Checked="OnStartupChanged" Unchecked="OnStartupChanged" />
+                            </ctl:SettingsRow>
+
+                            <ctl:RowSeparator />
+
+                            <ctl:SettingsRow Title="关闭窗口时最小化到托盘"
+                                             IconPath="M3.5 5.5h17v9.5h-6.2l.8 2.2h2.4v1.6H6.5v-1.6h2.4l.8-2.2H3.5z"
+                                             Description="关闭后本机仍可被远程连接">
+                                <ToggleButton x:Name="TraySwitch" Style="{StaticResource Switch}"
+                                              Checked="OnTrayChanged" Unchecked="OnTrayChanged" />
+                            </ctl:SettingsRow>
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Text="外观" Style="{StaticResource SectionLabel}" Margin="0,24,0,8" />
+                    <Border Style="{StaticResource Card}">
+                        <ctl:SettingsRow Title="主题"
+                                         IconPath="M12 3.2a8.8 8.8 0 0 0 0 17.6c1.3 0 2-.9 2-1.9 0-.6-.3-1-.3-1.6 0-1 .8-1.8 1.9-1.8h1.3a4.2 4.2 0 0 0 4.2-4.2c0-4.2-4-8.1-9.1-8.1z"
+                                         Description="跟随系统时，Windows 切换深色会同步生效">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="ThemeSystem" Style="{StaticResource TabItem}"
+                                             Content="跟随系统" GroupName="theme" Tag="system"
+                                             Checked="OnThemeChecked" Margin="0,0,4,0" />
+                                <RadioButton x:Name="ThemeLight" Style="{StaticResource TabItem}"
+                                             Content="浅色" GroupName="theme" Tag="light"
+                                             Checked="OnThemeChecked" Margin="0,0,4,0" />
+                                <RadioButton x:Name="ThemeDark" Style="{StaticResource TabItem}"
+                                             Content="深色" GroupName="theme" Tag="dark"
+                                             Checked="OnThemeChecked" />
+                            </StackPanel>
+                        </ctl:SettingsRow>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ===================== 安全 ===================== -->
+            <ScrollViewer x:Name="PanelSecurity" Style="{StaticResource ScrollViewerStyle}"
+                          VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                <StackPanel MaxWidth="560" HorizontalAlignment="Left" Margin="0,0,0,32">
+                    <TextBlock Text="连接凭据" Style="{StaticResource SectionLabel}" />
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="本机设备码" Style="{StaticResource Body}" />
+                                <TextBlock Text="其他账号的人凭这串码 + 密码可以连接本机" Style="{StaticResource Caption}"
+                                           Margin="0,2,0,0" />
+                            </StackPanel>
+
+                            <Grid Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Border Background="{DynamicResource SurfaceSunken}"
+                                        BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1"
+                                        CornerRadius="{StaticResource RadiusControl}" Padding="12,10">
+                                    <TextBlock x:Name="CodeDisplay" Text="— — —"
+                                               FontFamily="{StaticResource MonoFont}"
+                                               FontSize="{StaticResource FontTitle}" FontWeight="Bold" />
+                                </Border>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="8,0,0,0">
+                                    <Button Style="{StaticResource SecondaryButton}" Click="OnCopyCodeClick">
+                                        <TextBlock Text="复制" FontSize="{StaticResource FontBodySmall}" />
+                                    </Button>
+                                    <Button Style="{StaticResource SecondaryButton}" Margin="8,0,0,0"
+                                            Click="OnResetCodeClick">
+                                        <TextBlock Text="换一个" FontSize="{StaticResource FontBodySmall}" />
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+
+                            <ctl:RowSeparator />
+
+                            <StackPanel>
+                                <TextBlock Text="连接密码" Style="{StaticResource Body}" />
+                                <TextBlock x:Name="PasswordStatus" Style="{StaticResource Caption}" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <Grid Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <PasswordBox x:Name="NewPasswordBox" Style="{StaticResource PasswordBoxStyle}"
+                                             Tag="至少 6 位" />
+                                <Button Grid.Column="1" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0"
+                                        Click="OnSavePasswordClick">
+                                    <TextBlock Text="保存" FontSize="{StaticResource FontBodySmall}" />
+                                </Button>
+                            </Grid>
+                            <TextBlock x:Name="PasswordHint" Style="{StaticResource Caption}" Margin="0,8,0,0"
+                                       TextWrapping="Wrap" Visibility="Collapsed" />
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Text="允许他人使用" Style="{StaticResource SectionLabel}" Margin="0,24,0,8" />
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <!-- 关掉观看会强制关掉终端/文件：没画面却还能敲命令，是最危险的组合 -->
+                            <ctl:SettingsRow Title="远程观看与控制"
+                                             IconPath="M2.5 12s3.6-6.2 9.5-6.2S21.5 12 21.5 12s-3.6 6.2-9.5 6.2S2.5 12 2.5 12z M14.4 12a2.4 2.4 0 1 1-4.8 0 2.4 2.4 0 0 1 4.8 0z"
+                                             Description="关闭后，其他人无法连接本机">
+                                <ToggleButton x:Name="AllowViewSwitch" Style="{StaticResource Switch}"
+                                              Checked="OnAllowViewChanged" Unchecked="OnAllowViewChanged" />
+                            </ctl:SettingsRow>
+
+                            <ctl:RowSeparator />
+
+                            <ctl:SettingsRow Title="远程终端"
+                                             IconPath="M4 5.5h16v13H4z M7.6 10.2l2.6 2.3-2.6 2.3 M13 15.1h3.6"
+                                             Description="允许对方在本机打开命令行">
+                                <ToggleButton x:Name="AllowTerminalSwitch" Style="{StaticResource Switch}"
+                                              Checked="OnAllowTerminalChanged" Unchecked="OnAllowTerminalChanged" />
+                            </ctl:SettingsRow>
+
+                            <ctl:RowSeparator />
+
+                            <ctl:SettingsRow Title="文件传输"
+                                             IconPath="M3.4 8.6a2 2 0 0 1 2-2h3.3l1.8 2h8.1a2 2 0 0 1 2 2v6.8a2 2 0 0 1-2 2H5.4a2 2 0 0 1-2-2z M8.4 13.6h7.2 M13.4 11.4l2.2 2.2-2.2 2.2"
+                                             Description="允许对方读写本机文件">
+                                <ToggleButton x:Name="AllowFileSwitch" Style="{StaticResource Switch}"
+                                              Checked="OnAllowFileChanged" Unchecked="OnAllowFileChanged" />
+                            </ctl:SettingsRow>
+
+                            <ctl:RowSeparator />
+
+                            <ctl:SettingsRow Title="端口映射"
+                                             IconPath="M10 13.6a4.2 4.2 0 0 0 6 0l2.6-2.6a4.2 4.2 0 0 0-6-6L11.4 6.2 M14 10.4a4.2 4.2 0 0 0-6 0l-2.6 2.6a4.2 4.2 0 0 0 6 6l1.2-1.2"
+                                             Description="允许对方把本机端口映射到他自己的电脑（只连本机 127.0.0.1）">
+                                <ToggleButton x:Name="AllowPortForwardSwitch" Style="{StaticResource Switch}"
+                                              Checked="OnAllowPortForwardChanged" Unchecked="OnAllowPortForwardChanged" />
+                            </ctl:SettingsRow>
+
+                            <ctl:RowSeparator />
+
+                            <ctl:SettingsRow Title="允许映射的端口"
+                                             IconPath="M4 7h16v10H4z M8 11h.01 M12 11h.01 M16 11h.01"
+                                             Description="逗号或空格分隔，例如 3389, 5900；不在列表里的端口一律拒绝">
+                                <TextBox x:Name="AllowedPortsBox" Style="{StaticResource Field}" Width="220"
+                                         LostFocus="OnAllowedPortsChanged" ToolTip="被控端本机的目标端口白名单" />
+                            </ctl:SettingsRow>
+
+                            <ctl:RowSeparator />
+
+                            <ctl:SettingsRow Title="连接后自动启动映射"
+                                             IconPath="M12 3.4v8.2 M7.4 6.2a7.2 7.2 0 1 0 9.2 0"
+                                             Description="作为控制端时，自动启动已保存且启用的映射规则">
+                                <ToggleButton x:Name="AutoStartPortForwardSwitch" Style="{StaticResource Switch}"
+                                              Checked="OnAutoStartPortForwardChanged" Unchecked="OnAutoStartPortForwardChanged" />
+                            </ctl:SettingsRow>
+                        </StackPanel>
+                    </Border>
+                    <TextBlock Text="虚拟显示屏" Style="{StaticResource SectionLabel}" Margin="0,24,0,8" />
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <ctl:SettingsRow Title="启用虚拟显示屏"
+                                             IconPath="M3 5h18v12H3z M8 20h8 M12 17v3"
+                                             Description="从虚拟显示器采集画面：物理显示器关闭、断电也不黑屏">
+                                <ToggleButton x:Name="VirtualDisplaySwitch" Style="{StaticResource Switch}"
+                                              Checked="OnVirtualDisplayChanged" Unchecked="OnVirtualDisplayChanged" />
+                            </ctl:SettingsRow>
+
+                            <ctl:RowSeparator />
+
+                            <ctl:SettingsRow Title="隐私屏（连接时关闭物理显示器）"
+                                             IconPath="M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16z M12 8v4.6 M12 15.6v.2"
+                                             Description="远程画面继续来自虚拟屏，断开后自动点亮物理屏">
+                                <ToggleButton x:Name="PrivacyScreenSwitch" Style="{StaticResource Switch}"
+                                              Checked="OnPrivacyScreenChanged" Unchecked="OnPrivacyScreenChanged" />
+                            </ctl:SettingsRow>
+
+                            <ctl:RowSeparator />
+
+                            <!-- 虚拟屏是系统级能力（要装 IDD 驱动），装没装、有没有虚拟显示器必须一眼看清 -->
+                            <ctl:SettingsRow x:Name="VddStatusRow" Title="虚拟显示器驱动"
+                                             IconPath="M4 6h16v10H4z M8 20h8"
+                                             Description="正在检测…">
+                                <Button x:Name="InstallVddButton" Content="安装驱动" Click="OnInstallVdd"
+                                        Style="{StaticResource PrimaryButton}" Padding="12,4" MinWidth="0" />
+                            </ctl:SettingsRow>
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Text="被控权限" Style="{StaticResource SectionLabel}" Margin="0,24,0,8" />
+                    <Border Style="{StaticResource Card}">
+                        <!--
+                            Windows 的 UIPI：普通权限进程的 SendInput 进不了管理员权限的窗口，
+                            而且不报错——「有画面、怎么点都没反应」最常见的根因就是它。
+                            所以权限状态必须在这里说清楚，并给出一键提权的出口。
+                        -->
+                        <ctl:SettingsRow x:Name="ElevationRow" Title="管理员权限控制"
+                                         IconPath="M12 3.2 4.5 6.4v5.2c0 4.4 3 8.3 7.5 9.4 4.5-1.1 7.5-5 7.5-9.4V6.4z"
+                                         Description="正在检测…">
+                            <Button x:Name="RestartElevatedButton" Content="以管理员身份重启" Click="OnRestartElevated"
+                                    Style="{StaticResource SecondaryButton}" Padding="12,4" MinWidth="0" />
+                        </ctl:SettingsRow>
+                    </Border>
+
+                    <TextBlock Text="局域网直连" Style="{StaticResource SectionLabel}" Margin="0,24,0,8" />
+                    <Border Style="{StaticResource Card}">
+                        <!--
+                            广播发现与 P2P 打洞都要求本进程能收到入站 UDP。
+                            Windows 防火墙默认拦截一切未知程序，造成「单向通」：
+                            探针发得出去、应答进不来 → LAN 发现失败、直连超时走中继。
+                            这里给出与同类产品安装器等效的一键放行。
+                        -->
+                        <ctl:SettingsRow x:Name="FirewallRow" Title="防火墙放行"
+                                         IconPath="M12 2 4 5.6v6.2c0 4.6 3.2 8.9 8 10 4.8-1.1 8-5.4 8-10V5.6z"
+                                         Description="正在检测…">
+                            <Button x:Name="FirewallFixButton" Content="一键放行" Click="OnFixFirewall"
+                                    Style="{StaticResource SecondaryButton}" Padding="12,4" MinWidth="0" />
+                        </ctl:SettingsRow>
+                    </Border>
+
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ===================== 画质 ===================== -->
+            <ScrollViewer x:Name="PanelQuality" Style="{StaticResource ScrollViewerStyle}"
+                          VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                <StackPanel MaxWidth="560" HorizontalAlignment="Left" Margin="0,0,0,32">
+                    <TextBlock Text="画面" Style="{StaticResource SectionLabel}" />
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <ctl:SettingsRow Title="画质档位" IconPath="M4.5 17.5a8.5 8.5 0 1 1 15 0 M12 17.5l4-5.2"
+                                             Description="网络差时选「流畅」，局域网或 4K 屏选「超清」（最吃带宽）">
+                                <StackPanel Orientation="Horizontal">
+                                    <RadioButton x:Name="Q0" Style="{StaticResource TabItem}" Content="流畅"
+                                                 GroupName="quality" Tag="0" Checked="OnQualityChecked" Margin="0,0,4,0" />
+                                    <RadioButton x:Name="Q1" Style="{StaticResource TabItem}" Content="均衡"
+                                                 GroupName="quality" Tag="1" Checked="OnQualityChecked" Margin="0,0,4,0" />
+                                    <RadioButton x:Name="Q2" Style="{StaticResource TabItem}" Content="高清"
+                                                 GroupName="quality" Tag="2" Checked="OnQualityChecked" Margin="0,0,4,0" />
+                                    <RadioButton x:Name="Q3" Style="{StaticResource TabItem}" Content="超清 4K"
+                                                 GroupName="quality" Tag="3" Checked="OnQualityChecked" />
+                                </StackPanel>
+                            </ctl:SettingsRow>
+
+                            <ctl:RowSeparator />
+
+                            <StackPanel>
+                                <Grid>
+                                    <TextBlock Text="帧率上限" Style="{StaticResource Body}" />
+                                    <TextBlock x:Name="FpsValue" Style="{StaticResource Caption}"
+                                               HorizontalAlignment="Right" />
+                                </Grid>
+                                <Slider x:Name="FpsSlider" Minimum="10" Maximum="60" TickFrequency="5"
+                                        IsSnapToTickEnabled="True" Margin="0,10,0,0"
+                                        ValueChanged="OnFpsChanged" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Text="剪贴板" Style="{StaticResource SectionLabel}" Margin="0,24,0,8" />
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <ctl:SettingsRow Title="双向同步剪贴板"
+                                             IconPath="M9 9h9.2v11.2H9z M6.8 15.4H4.8V3.8h10.4v2"
+                                             Description="复制的内容会在两台机器间同步">
+                                <ToggleButton x:Name="ClipboardSwitch" Style="{StaticResource Switch}"
+                                              Checked="OnClipboardChanged" Unchecked="OnClipboardChanged" />
+                            </ctl:SettingsRow>
+
+                            <ctl:RowSeparator />
+
+                            <ctl:SettingsRow Title="浮层使用毛玻璃"
+                                             IconPath="M3 5.5h18v13H3z M7.6 10.2l2.6 2.3-2.6 2.3 M13 15.1h3.6"
+                                             Description="关闭后 HUD 与菜单改为纯色，画面合成更省资源">
+                                <ToggleButton x:Name="GlassSwitch" Style="{StaticResource Switch}"
+                                              Checked="OnGlassChanged" Unchecked="OnGlassChanged" />
+                            </ctl:SettingsRow>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ===================== 网络 ===================== -->
+            <ScrollViewer x:Name="PanelNetwork" Style="{StaticResource ScrollViewerStyle}"
+                          VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                <StackPanel MaxWidth="560" HorizontalAlignment="Left" Margin="0,0,0,32">
+                    <TextBlock Text="服务器" Style="{StaticResource SectionLabel}" />
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="账号与中继服务器" Style="{StaticResource Body}" />
+                                <TextBlock Text="修改后会退出登录，并重新校验证书指纹。" Style="{StaticResource Caption}"
+                                           Margin="0,2,0,0" />
+                            </StackPanel>
+                            <Grid Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="ServerBox" Style="{StaticResource Field}" />
+                                <Button Grid.Column="1" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0"
+                                        Click="OnSaveServerClick">
+                                    <TextBlock Text="保存" FontSize="{StaticResource FontBodySmall}" />
+                                </Button>
+                            </Grid>
+                            <TextBlock x:Name="CertText" Style="{StaticResource Caption}" Margin="0,12,0,0"
+                                       TextWrapping="Wrap" FontFamily="{StaticResource MonoFont}" />
+
+                            <ctl:RowSeparator Margin="0,14,0,0" />
+
+                            <StackPanel Margin="0,14,0,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="打洞与转发" Style="{StaticResource Body}"
+                                               VerticalAlignment="Center" />
+                                    <Button Grid.Column="1" Style="{StaticResource GhostButton}"
+                                            Click="OnResetServersClick">
+                                        <TextBlock Text="恢复默认" FontSize="{StaticResource FontBodySmall}" />
+                                    </Button>
+                                </Grid>
+
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="72" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="信令" Style="{StaticResource Caption}" VerticalAlignment="Top" />
+                                    <TextBlock x:Name="SignalText" Grid.Column="1" Style="{StaticResource Caption}"
+                                               TextWrapping="Wrap" FontFamily="{StaticResource MonoFont}" />
+                                </Grid>
+
+                                <Grid Margin="0,4,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="72" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="STUN" Style="{StaticResource Caption}" VerticalAlignment="Top" />
+                                    <TextBlock x:Name="StunText" Grid.Column="1" Style="{StaticResource Caption}"
+                                               TextWrapping="Wrap" FontFamily="{StaticResource MonoFont}" />
+                                </Grid>
+
+                                <TextBlock Text="P2P 打不通时自动走中继，不影响连接。"
+                                           Style="{StaticResource Caption}" Margin="0,6,0,0" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Text="连接" Style="{StaticResource SectionLabel}" Margin="0,24,0,8" />
+                    <Border Style="{StaticResource Card}">
+                        <ctl:SettingsRow Title="强制走中继"
+                                         IconPath="M12 3.2a8.8 8.8 0 1 0 0 17.6 8.8 8.8 0 0 0 0-17.6z M3.4 12h17.2 M12 3.2c2.4 2.4 3.6 5.4 3.6 8.8s-1.2 6.4-3.6 8.8c-2.4-2.4-3.6-5.4-3.6-8.8S9.6 5.6 12 3.2z"
+                                         Description="不再尝试 P2P 直连。公司网络封 UDP 时打开。">
+                            <ToggleButton x:Name="RelaySwitch" Style="{StaticResource Switch}"
+                                          Checked="OnRelayChanged" Unchecked="OnRelayChanged" />
+                        </ctl:SettingsRow>
+                    </Border>
+
+                    <TextBlock Text="诊断" Style="{StaticResource SectionLabel}" Margin="0,24,0,8" />
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <ctl:SettingsRow Title="记录详细日志"
+                                             IconPath="M6 3.5h8.4L19 8.1v12.4H6z M14 3.5v5h5 M9 12.5h7 M9 16h4.5"
+                                             Description="排障时打开，日志在「打开日志目录」里">
+                                <ToggleButton x:Name="DebugSwitch" Style="{StaticResource Switch}"
+                                              Checked="OnDebugChanged" Unchecked="OnDebugChanged" />
+                            </ctl:SettingsRow>
+
+                            <ctl:RowSeparator />
+
+                            <!-- 版本号必须显示出来：升级时最常踩的坑是旧进程还在托盘里，
+                                 跑的还是旧代码，没有版本号用户根本无从判断。 -->
+                            <TextBlock x:Name="VersionText" FontSize="{StaticResource FontBodySmall}"
+                                       Opacity="0.55" Margin="2,12,0,2" />
+
+                            <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                <Button Style="{StaticResource SecondaryButton}" Click="OnOpenLogDirClick">
+                                    <TextBlock Text="打开日志目录" FontSize="{StaticResource FontBodySmall}" />
+                                </Button>
+                                <Button Style="{StaticResource SecondaryButton}" Margin="8,0,0,0"
+                                        Click="OnResetCertClick">
+                                    <TextBlock Text="重置证书信任" FontSize="{StaticResource FontBodySmall}" />
+                                </Button>
+                            </StackPanel>
+                            <TextBlock x:Name="DiagnosticHint" Style="{StaticResource Caption}" Margin="0,10,0,0"
+                                       TextWrapping="Wrap" Visibility="Collapsed" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+    </Grid>
+</UserControl>
