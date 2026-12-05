@@ -22,6 +22,10 @@ TestResults/
 ## 本地运维脚本（含服务器凭据，禁止入库）
 tools/ssh/
 
+## 服务端源码（zip 内含真实密钥 .env，禁止入库）
+server-relay/
+server-punch/
+
 ## 会话上传文件
 .uploads/
 
