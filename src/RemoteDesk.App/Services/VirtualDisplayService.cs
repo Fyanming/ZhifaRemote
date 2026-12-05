@@ -127,6 +127,120 @@ public static class VirtualDisplayService
             ?? all.FirstOrDefault(m => m.IsVirtual);
     }
 
+    // ---------- v1.2.59 虚拟屏分辨率 / DPI 缩放 ----------
+
+    /// <summary>
+    /// 把虚拟显示器切到指定分辨率。要求驱动支持该模式：先 EnumDisplaySettings
+    /// 枚举全部模式确认存在（任意刷新率），不存在就不动（IddSampleDriver 只认
+    /// INF 预定义模式）并返回 false 让调用方保留旧值。
+    /// </summary>
+    public static bool ApplyResolution(string deviceName, int width, int height)
+    {
+        try
+        {
+            if (width <= 0 || height <= 0) return false;
+
+            var supported = false;
+            var probe = new DEVMODE();
+            probe.dmSize = (short)Marshal.SizeOf<DEVMODE>();
+            for (var i = 0; EnumDisplaySettings(deviceName, i, ref probe); i++)
+            {
+                if (probe.dmPelsWidth == width && probe.dmPelsHeight == height) { supported = true; break; }
+            }
+            if (!supported)
+            {
+                AppLog.Warn($"虚拟屏不支持 {width}×{height}（驱动未提供该模式），保持当前分辨率");
+                return false;
+            }
+
+            var target = new DEVMODE();
+            target.dmSize = (short)Marshal.SizeOf<DEVMODE>();
+            if (!EnumDisplaySettings(deviceName, ENUM_CURRENT_SETTINGS, ref target)) return false;
+            if (target.dmPelsWidth == width && target.dmPelsHeight == height) return true; // 已是目标，幂等短路
+
+            target.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+            target.dmPelsWidth = width;
+            target.dmPelsHeight = height;
+
+            var r = ChangeDisplaySettingsEx(deviceName, ref target, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero);
+            if (r == 0)
+            {
+                AppLog.Info($"虚拟屏分辨率已切换：{width}×{height}");
+                return true;
+            }
+            AppLog.Warn($"虚拟屏分辨率切换失败：{width}×{height} 返回 {r}");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("虚拟屏分辨率设置异常", ex);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 设置指定显示器的 DPI 缩放百分比（100/125/150/200）。
+    /// 微软没有 per-monitor DPI 的公开 API；通行做法是写
+    /// HKCU\Control Panel\Desktop\PerMonitorSettings\&lt;MonitorID&gt;\DpiValue
+    /// （相对 Preferred DPI 的步进：0=100%，1=125%，2=150%，3=175%，4=200%…）
+    /// 再广播 WM_SETTINGCHANGE 让 DWM 重新应用。部分驱动/系统版本可能不生效。
+    /// </summary>
+    public static void ApplyDpiScale(string deviceName, int percent)
+    {
+        try
+        {
+            if (percent is not (100 or 125 or 150 or 200)) return;
+
+            // MonitorID：设备实例路径 + 显示器逻辑序号的组合串，注册表键名是
+            // 「#设备实例路径#n」形态。枚举 PerMonitorSettings 找前缀匹配的键。
+            var devices = Enumerate();
+            var mi = devices.FirstOrDefault(m => string.Equals(m.DeviceName, deviceName, StringComparison.OrdinalIgnoreCase));
+            if (mi is null) return;
+
+            var deviceInstance = mi.DeviceId;
+            using var root = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Control Panel\Desktop\PerMonitorSettings", writable: true);
+            if (root is null)
+            {
+                AppLog.Warn("PerMonitorSettings 键不存在，跳过 DPI 缩放设置（可在 Windows 显示设置手动调整）");
+                return;
+            }
+
+            // 匹配键名：包含设备实例路径（大小写不敏感），命中第一个即可
+            foreach (var name in root.GetSubKeyNames())
+            {
+                if (!name.Contains(deviceInstance, StringComparison.OrdinalIgnoreCase)) continue;
+
+                // DpiValue 是相对 PreferredDPI 的步进；120 DPI 步进：1 步 = 25%
+                // 100%→0, 125%→1, 150%→2, 200%→4（96*percent/100 向上取整到步进）
+                var steps = percent switch
+                {
+                    100 => 0,
+                    125 => 1,
+                    150 => 2,
+                    200 => 4,
+                    _ => 0,
+                };
+                using var sub = root.OpenSubKey(name, writable: true);
+                sub?.SetValue("DpiValue", steps, Microsoft.Win32.RegistryValueKind.DWord);
+                AppLog.Info($"虚拟屏 DPI 缩放已写入：{percent}%（{name}）");
+                break;
+            }
+
+            // 广播让系统应用（不广播可能要重启显示设置页才生效）
+            SendMessageTimeout(HWND_BROADCAST, WM_SETTINGCHANGE, (IntPtr)0, Marshal.StringToHGlobalUni("WindowsDpiScaling"),
+                SMTO_ABORTIFHUNG, 1000, out _);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("虚拟屏 DPI 缩放设置异常", ex);
+        }
+    }
+
+    private const int DM_PELSWIDTH = 0x00800000;
+    private const int DM_PELSHEIGHT = 0x00100000;
+    private const uint WM_SETTINGCHANGE = 0x001A;
+
     /// <summary>系统里是否存在虚拟显示器驱动（装了驱动但显示器可能未激活）。</summary>
     public static bool HasVirtualDriver()
     {

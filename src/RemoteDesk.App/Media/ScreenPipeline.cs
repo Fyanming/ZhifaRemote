@@ -85,8 +85,50 @@ public sealed class ScreenPipeline : IDisposable
     /// </summary>
     private int _keyframeRequested;
 
-    /// <summary>请求下一帧做全量重传（媒体通道切入/回落 P2P 时由会话层调用）。</summary>
-    public void RequestKeyframe() => Volatile.Write(ref _keyframeRequested, 1);
+    /// <summary>
+    /// 请求下一帧做全量重传。媒体通道切入/回落 P2P 时由会话层调用：
+    /// <paramref name="routeActive"/> 为 false（回落中继）时同时武装「回落保险丝」——
+    /// v1.2.59：回落瞬间关键帧若在中继上发送失败（中继 WS 在 P2P 活跃期间长期闲置
+    /// 可能已半死），异常被单帧 catch 吞掉、差分器基准却已推进，画面静止后永远
+    /// dirty=0，控制端就是 HUD 上那个永久 0fps。保险丝：回落窗口内 3 秒无成功发送
+    /// 就自动再补关键帧（最多 3 次），彻底消除「回落即冻结」。
+    /// </summary>
+    public void RequestKeyframe(bool routeActive = true)
+    {
+        Volatile.Write(ref _keyframeRequested, 1);
+        if (routeActive)
+        {
+            _routeFallbackAt = 0;
+        }
+        else
+        {
+            _routeFallbackAt = Environment.TickCount64;
+            _fallbackKeyframesSent = 0;
+        }
+    }
+
+    /// <summary>回落保险丝锚点（TickCount64）：0 = 未武装。</summary>
+    private long _routeFallbackAt;
+    private int _fallbackKeyframesSent;
+
+    /// <summary>最后一次成功发送画面帧的时刻（TickCount64），保险丝与诊断用。</summary>
+    private long _lastGoodSendAt;
+
+    /// <summary>上一次关键帧发送失败的时刻（TickCount64），失败重试节流 500ms 用。</summary>
+    private long _lastKeyframeFailAt;
+
+    /// <summary>
+    /// v1.2.59 UDP 丢块自愈（repair 队列）：增量包走不可靠 UDP，P2P 链路一抖，
+    /// 个别块丢了——动态桌面下一帧内容变化会重画（自愈）；**静态桌面**没有后续
+    /// 变化，缺的块就永远空着，控制端看到「窗口一块一块地消失」。现在每发出一个
+    /// 含脏块的帧，把脏块登记进 repair 队列，1.5s / 3s 后各重发一次（重编码当前
+    /// 像素，内容已再变就发新内容，无害）。仅在画面循环线程访问，无需锁。
+    /// </summary>
+    private readonly List<(BlockDiffer.DirtyRect Rect, long DueAt)> _repairQueue = new();
+    private const int RepairDelay1Ms = 1500;
+    private const int RepairDelay2Ms = 3000;
+    private const int RepairQueueCap = 400;
+    private const int RepairMaxBlocksPerPass = 48;
 
     /// <summary>
     /// 请求立刻回报一帧光标位置（控制端结束本地预测前发来的同步请求，v1.2.46）。
@@ -398,6 +440,7 @@ public sealed class ScreenPipeline : IDisposable
 
         var forceKeyframe = true;
         var consecutiveErrors = 0;
+        var isKeyframeTick = false; // 本 tick 是否在发关键帧（catch 里失败重试用）
         var lastFrameAt = Environment.TickCount64;
         var diagAt = Environment.TickCount64;
         // 采集源在 Start() 之前由调用方 Open() 过一次，这里只负责 Capture。
@@ -431,6 +474,11 @@ public sealed class ScreenPipeline : IDisposable
                 // 顶到主屏）时重建管线。放在会话检查之后，未建连时纯读两个 int，零开销。
                 CheckRegionIntegrity();
 
+                // 会话引用：repair 自愈与常规帧共用（循环 tick 内局部的稳定快照，
+                // 发送期间 _session 被 Stop() 置空也只是本 tick 用旧引用发完）
+                var session = _session;
+                if (session is null) break;
+
                 // ---------- 画面 ----------
                 // 有输入时临时进入"响应模式"：间隔压到 WakeIntervalMs，让悬停/点击反馈
                 // 紧跟操作；离散事件（按钮/键盘）强制立即出帧。静下来后恢复用户设定的帧率。
@@ -442,15 +490,58 @@ public sealed class ScreenPipeline : IDisposable
                 // 不全量重传一次，缺失的块永远补不上（花屏自愈的关键）
                 if (Interlocked.Exchange(ref _keyframeRequested, 0) != 0) forceKeyframe = true;
 
+                // v1.2.59 回落保险丝：回落窗口（15s）内 3 秒无成功发送 → 自动补关键帧。
+                // 兜底场景：回落瞬间关键帧在中继上发送失败（异常被单帧 catch 吞掉、
+                // 差分器基准已推进），画面静止后永远 dirty=0 → 控制端永久 0fps。
+                if (_routeFallbackAt != 0 && forceKeyframe != true)
+                {
+                    if (now - _routeFallbackAt > 15000)
+                    {
+                        _routeFallbackAt = 0; // 窗口关闭，解除武装
+                    }
+                    else if (now - Math.Max(_lastGoodSendAt, _routeFallbackAt) > 3000
+                             && _fallbackKeyframesSent < 3)
+                    {
+                        _fallbackKeyframesSent++;
+                        forceKeyframe = true;
+                        AppLog.Warn($"回落保险丝触发：回落 {_fallbackKeyframesSent} 次后仍无画面，第 {_fallbackKeyframesSent} 次补发关键帧（走中继）");
+                    }
+                }
+
+                // v1.2.59 UDP 丢块自愈：处理 repair 队列里到期的块（静态桌面也能跑——
+                // 这正是它存在的意义：P2P 抖动丢的补丁块，1.5s/3s 后重发补洞）。
+                // 放在闸门之前：repair 是小额兜底流量（单次 ≤48 块），不能被限流饿死。
+                var repairDue = DequeueDueRepairs(now, _source.Width, _source.Height);
+                if (repairDue.Count > 0 && !forceKeyframe)
+                {
+                    try
+                    {
+                        var (rp, rb) = await SendFrameStreamingAsync(session, repairDue, keyframe: false, ct)
+                            .ConfigureAwait(false);
+                        if (rp > 0)
+                        {
+                            SentFrames++;
+                            SentBytes += rb;
+                            _lastFrameSentAt = now;
+                            _lastGoodSendAt = now;
+                            AppLog.Debug($"丢块自愈：重发 {repairDue.Count} 块 / {rp} 包 / {rb}B");
+                        }
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        AppLog.Debug("丢块自愈重发失败（忽略）：" + ex.Message);
+                        // 重发失败把块推回队列，延后 800ms 再试
+                        foreach (var r in repairDue) EnqueueRepair(r, now + 800);
+                    }
+                }
+
                 var interval = _lastFrameStatic ? fastFrameIntervalMs : frameIntervalMs;
                 if (interactive) interval = Math.Min(interval, WakeIntervalMs);
                 if (forced) interval = 0;
 
                 var due = now - lastFrameAt >= interval;
                 if (!due && !forceKeyframe) continue;
-
-                var session = _session;
-                if (session is null) break;
 
                 // 拥塞控制闸门（v1.2.50，v1.2.52 调整）：UDP 直连时按令牌桶预算发帧。
                 // 预算不足就跳过本 tick——不采集不差分，块基准不推进，下一 tick 内容
@@ -514,6 +605,7 @@ public sealed class ScreenPipeline : IDisposable
                 // 关键帧的所有包都强制走中继（可靠 TCP），见 SendFrameStreamingAsync。
                 var keyframe = forceKeyframe;
                 forceKeyframe = false;
+                isKeyframeTick = keyframe;
 
                 // 会话可能刚好在这一帧编码期间被对端关闭（_session 被 Stop() 置空）。
                 // session 在闸门处已取出并判空，这里直接用。
@@ -539,7 +631,20 @@ public sealed class ScreenPipeline : IDisposable
                 SentBytes += sentBytes;
                 _lastFrameBytes = sentBytes;
                 _lastFrameSentAt = now;
+                _lastGoodSendAt = now;
                 LastEncodeMs = sw.Elapsed.TotalMilliseconds;
+
+                if (keyframe)
+                {
+                    // 关键帧已全量覆盖画布：清空 repair 队列（旧块基准已无效）
+                    _repairQueue.Clear();
+                }
+                else
+                {
+                    // v1.2.59：登记刚发出的脏块，1.5s/3s 后重发——UDP 丢块时
+                    // 静态桌面也能自动补洞（「窗口一块一块消失」的根治）
+                    EnqueueRepairs(dirty, now);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -551,6 +656,18 @@ public sealed class ScreenPipeline : IDisposable
                 // 记一笔后继续下一帧；下一帧重新做差异检测通常能自愈。
                 consecutiveErrors++;
                 AppLog.Warn("画面单帧异常（已忽略，继续）", ex);
+
+                // v1.2.59：关键帧发送失败必须重试。差分器基准已推进（Diff 先于发送），
+                // 画面静止后永远 dirty=0，不重试就是「P2P 回落中继瞬间永久 0fps」
+                // 的根因之一（中继 WS 在 P2P 活跃期间可能已半死，SendAsync 抛异常）。
+                // 节流 500ms：中继彻底断开时避免每 8ms 做一次全量编码打爆 CPU。
+                if (isKeyframeTick && Environment.TickCount64 - _lastKeyframeFailAt >= 500)
+                {
+                    _lastKeyframeFailAt = Environment.TickCount64;
+                    Volatile.Write(ref _keyframeRequested, 1);
+                    AppLog.Warn("关键帧发送失败：已重新排队全量重传（下一 tick 重试）");
+                }
+
                 if (consecutiveErrors >= 30)
                 {
                     // 连续异常说明采集源状态已坏：重置并强制下一帧全量重传
@@ -752,6 +869,55 @@ public sealed class ScreenPipeline : IDisposable
             FrameWidth = frameW,
             FrameHeight = frameH,
         };
+
+    // ===================== v1.2.59 UDP 丢块自愈（repair 队列） =====================
+
+    /// <summary>登记一批刚发出的脏块：1.5s / 3s 后各重发一次。仅画面循环线程调用。</summary>
+    private void EnqueueRepairs(List<BlockDiffer.DirtyRect> rects, long now)
+    {
+        // 先清过期，再登记；总量超上限时丢最旧的（兜底重发不值得无限膨胀）
+        _repairQueue.RemoveAll(e => e.DueAt <= now);
+        if (_repairQueue.Count >= RepairQueueCap) return;
+
+        var room = RepairQueueCap - _repairQueue.Count;
+        foreach (var r in rects)
+        {
+            if (room <= 0) break;
+            if (room >= 1) { _repairQueue.Add((r, now + RepairDelay1Ms)); room--; }
+            if (room >= 1) { _repairQueue.Add((r, now + RepairDelay2Ms)); room--; }
+        }
+    }
+
+    /// <summary>单块登记（重发失败后延迟重试用）。</summary>
+    private void EnqueueRepair(BlockDiffer.DirtyRect rect, long dueAt)
+    {
+        if (_repairQueue.Count >= RepairQueueCap) _repairQueue.RemoveAt(0);
+        _repairQueue.Add((rect, dueAt));
+    }
+
+    /// <summary>
+    /// 取出到期的 repair 块（最多 <see cref="RepairMaxBlocksPerPass"/> 个，其余推迟）。
+    /// 分辨率变化后越界的块直接丢弃——内容基准已随关键帧重建，旧坐标无意义。
+    /// </summary>
+    private List<BlockDiffer.DirtyRect> DequeueDueRepairs(long now, int frameW, int frameH)
+    {
+        if (_repairQueue.Count == 0) return _emptyRepair;
+        var due = new List<BlockDiffer.DirtyRect>();
+        var keep = new List<(BlockDiffer.DirtyRect, long)>();
+        foreach (var (rect, dueAt) in _repairQueue)
+        {
+            if (dueAt > now) { keep.Add((rect, dueAt)); continue; }
+            if (rect.X < 0 || rect.Y < 0 || rect.X + rect.Width > frameW || rect.Y + rect.Height > frameH)
+                continue; // 越界丢弃
+            if (due.Count < RepairMaxBlocksPerPass) due.Add(rect);
+            else keep.Add((rect, now + 400)); // 本轮装不下，稍后再发
+        }
+        _repairQueue.Clear();
+        _repairQueue.AddRange(keep);
+        return due;
+    }
+
+    private static readonly List<BlockDiffer.DirtyRect> _emptyRepair = new();
 
     /// <summary>
     /// 编码单个脏块。必须留在同步方法里：ReadOnlySpan（ref struct）不能在

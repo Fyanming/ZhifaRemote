@@ -103,6 +103,20 @@ public sealed class SessionCoordinator : IAsyncDisposable
             var vd = VirtualDisplayService.FindVirtual();
             if (vd is not null)
             {
+                // v1.2.59：按设置应用虚拟屏分辨率 / DPI 缩放（幂等，重复应用无害）。
+                // 在锁定采集矩形之前做——分辨率变了矩形必须跟着新值走。
+                var s = Settings.Current;
+                if (s.VirtualDisplayWidth > 0 && s.VirtualDisplayHeight > 0
+                    && (s.VirtualDisplayWidth != vd.Width || s.VirtualDisplayHeight != vd.Height))
+                {
+                    VirtualDisplayService.ApplyResolution(vd.DeviceName, s.VirtualDisplayWidth, s.VirtualDisplayHeight);
+                    vd = VirtualDisplayService.FindVirtual() ?? vd; // 重读实际生效的矩形
+                }
+                if (s.VirtualDisplayScale > 0)
+                {
+                    VirtualDisplayService.ApplyDpiScale(vd.DeviceName, s.VirtualDisplayScale);
+                }
+
                 AppLog.Info($"虚拟屏采集：{vd.DeviceString} {vd.Width}×{vd.Height} @({vd.X},{vd.Y})");
                 return new ScreenPipeline(quality, maxFps, vd.X, vd.Y, vd.Width, vd.Height);
             }
@@ -112,6 +126,14 @@ public sealed class SessionCoordinator : IAsyncDisposable
     }
 
     public event Action<ConnectProgressEventArgs>? Progress;
+
+    /// <summary>
+    /// 当前活跃的被控端协调器（v1.2.59）：设置页改虚拟屏分辨率/缩放时触达它
+    /// 即时重建管线。HostLoopAsync 建连时登记、会话结束时清空；无活跃会话为
+    /// null——设置改动等下次建连生效（与毛玻璃开关同一哲学）。
+    /// </summary>
+    internal static SessionCoordinator? CurrentHostInstance;
+    internal bool HasActiveHostSession => _session is { State: SessionState.Active };
 
     public SessionCoordinator(CertificateTrust trust) => _trust = trust;
 
@@ -239,6 +261,8 @@ public sealed class SessionCoordinator : IAsyncDisposable
         Action<RemoteSession> onSessionCreated,
         CancellationToken ct)
     {
+        // v1.2.59：登记为当前活跃的被控端协调器（设置页触达它即时应用虚拟屏设置）
+        CurrentHostInstance = this;
         var backoff = TimeSpan.FromSeconds(2);
         // 「中继拒绝建连」在房间刚拆/另一个实例还占着房间时会连续出现。
         // 前者几秒内就能恢复，不该按 30 秒指数退避慢慢爬起来；
@@ -293,7 +317,7 @@ public sealed class SessionCoordinator : IAsyncDisposable
                     AppLog.Info(active
                         ? "媒体切入 P2P 直连：下一帧全量重传"
                         : "P2P 断开回落中继：下一帧全量重传");
-                    try { _pipeline?.RequestKeyframe(); }
+                    try { _pipeline?.RequestKeyframe(active); }
                     catch { /* 全量重传是自愈增强项，失败不影响回落 */ }
                 };
 
@@ -570,6 +594,9 @@ public sealed class SessionCoordinator : IAsyncDisposable
                     backoff = TimeSpan.FromSeconds(Math.Min(30, backoff.TotalSeconds * 1.7));
             }
         }
+
+        // 循环退出（取消/停止被控）：解除登记，设置页恢复「下次建连生效」
+        if (CurrentHostInstance == this) CurrentHostInstance = null;
     }
 
     /// <summary>

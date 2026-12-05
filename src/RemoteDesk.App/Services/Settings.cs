@@ -91,6 +91,24 @@ public sealed class Settings
     [JsonPropertyName("virtualDisplay")] public bool VirtualDisplay { get; set; }
 
     /// <summary>
+    /// 虚拟屏分辨率预设（v1.2.59）：0,0 = 不动（用驱动/系统当前值）。
+    /// 应用时机：会话建立锁定虚拟屏采集前（StartHostPipelineAsync）。改的是虚拟
+    /// 显示器的显示模式（ChangeDisplaySettingsEx），要求驱动支持所选分辨率
+    /// （Virtual-Display-Driver/MttVDD 支持运行时切换；IddSampleDriver 只认
+    /// INF 里预定义的模式，不支持时保持原值并打 WARN）。
+    /// </summary>
+    [JsonPropertyName("virtualDisplayWidth")] public int VirtualDisplayWidth { get; set; }
+    [JsonPropertyName("virtualDisplayHeight")] public int VirtualDisplayHeight { get; set; }
+
+    /// <summary>
+    /// 虚拟屏 DPI 缩放百分比（v1.2.59）：100/125/150/200；0 = 不改。
+    /// 实现走 PerMonitorSettings 注册表 + WM_SETTINGCHANGE 广播——微软没有
+    /// per-monitor DPI 的公开 API，这是工具链通行做法；部分驱动/系统版本可能
+    /// 不生效，此时用户仍可在 Windows 显示设置里手动调（界面文案有说明）。
+    /// </summary>
+    [JsonPropertyName("virtualDisplayScale")] public int VirtualDisplayScale { get; set; }
+
+    /// <summary>
     /// 隐私屏：连接建立后自动关闭物理显示器，远程虚拟屏继续输出；断开时自动点亮。
     /// 前提是「虚拟屏」已开启且系统有虚拟显示器，否则不执行（避免把用户锁在黑屏前）。
     /// </summary>

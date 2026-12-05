@@ -48,6 +48,7 @@ public partial class SettingsView : UserControl
         DebugSwitch.IsChecked = _s.DebugLogging;
         VirtualDisplaySwitch.IsChecked = _s.VirtualDisplay;
         PrivacyScreenSwitch.IsChecked = _s.PrivacyScreen;
+        LoadVdResolutionAndScale();
         UpdateVddStatus();
         UpdateElevationStatus();
         ServerBox.Text = AppServices.Api.BaseUrl;
@@ -490,6 +491,63 @@ public partial class SettingsView : UserControl
         if (_loading || sender is not RadioButton rb) return;
         _s.Quality = int.TryParse(rb.Tag as string, out var q) ? q : 1;
         _s.Save();
+    }
+
+    // ===================== 虚拟屏分辨率 / 缩放（v1.2.59） =====================
+
+    private void LoadVdResolutionAndScale()
+    {
+        _loading = true;
+        try
+        {
+            var resTag = $"{_s.VirtualDisplayWidth}x{_s.VirtualDisplayHeight}";
+            foreach (var rb in new[] { VdRes0, VdRes1, VdRes2, VdRes3, VdRes4, VdRes5 })
+                rb.IsChecked = string.Equals(rb.Tag as string, resTag, StringComparison.OrdinalIgnoreCase);
+
+            var scaleTag = _s.VirtualDisplayScale.ToString();
+            foreach (var rb in new[] { VdScale0, VdScale1, VdScale2, VdScale3, VdScale4 })
+                rb.IsChecked = rb.Tag as string == scaleTag;
+        }
+        finally { _loading = false; }
+    }
+
+    private void OnVdResChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading || sender is not RadioButton rb) return;
+        var tag = rb.Tag as string ?? "0x0";
+        var parts = tag.Split('x');
+        _s.VirtualDisplayWidth = int.TryParse(parts.ElementAtOrDefault(0), out var w) ? w : 0;
+        _s.VirtualDisplayHeight = int.TryParse(parts.ElementAtOrDefault(1), out var h) ? h : 0;
+        _s.Save();
+        AppLog.Info($"虚拟屏分辨率设置：{(tag == "0x0" ? "跟随当前" : tag)}（会话建立时应用）");
+        RestartHostPipelineIfActive();
+    }
+
+    private void OnVdScaleChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading || sender is not RadioButton rb) return;
+        _s.VirtualDisplayScale = int.TryParse(rb.Tag as string, out var s) ? s : 0;
+        _s.Save();
+        AppLog.Info($"虚拟屏缩放设置：{(s == 0 ? "跟随当前" : s + "%")}（会话建立时应用）");
+        RestartHostPipelineIfActive();
+    }
+
+    /// <summary>本机正在被控（有活跃会话）时，分辨率/缩放改动立即重建管线生效；否则等下次建连。</summary>
+    private void RestartHostPipelineIfActive()
+    {
+        try
+        {
+            var c = SessionCoordinator.CurrentHostInstance;
+            if (c?.HasActiveHostSession == true)
+            {
+                c.RestartPipeline(_s.Quality, _s.MaxFps);
+                AppLog.Info("虚拟屏设置已即时应用（重建画面管线）");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug("虚拟屏设置即时应用跳过：" + ex.Message);
+        }
     }
 
     private void OnFpsChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
