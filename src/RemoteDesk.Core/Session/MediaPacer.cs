@@ -14,7 +14,8 @@ namespace RemoteDesk.Core.Session;
 ///    （画面管线跳过时不采集不差分，块基准不推进，不会丢块/黑块）；
 ///     用户正在操作时的反馈帧可走 TryConsumeInteractive 有限透支，保证不被饿死；
 ///   · 每 250ms 一次 RTT 探测（见 UdpHoleChannel），排队延迟 = RTT − 基础RTT：
-///     连续 2 个样本高于目标（250ms）才降速 25%；低于目标一半 → 升速 25%。
+///     连续 2 个样本高于目标（250ms）才降速 25%；低于目标一半 → 升速 25%；
+///     速率贴下限 10 秒且持续排队 → 重锚定基础 RTT（防 base 钉死过低）。
 ///
 /// 时间由调用方注入（nowMs），纯函数式推进，可离线单测。
 /// 所有状态在锁内变更：调用方是画面循环与 UDP 收包线程，频率极低，锁无竞争。
@@ -51,6 +52,7 @@ public sealed class MediaPacer
     private double _baseRttMs;
     private double _lastRttMs;
     private int _badStreak;
+    private long _floorSinceMs;
 
     /// <summary>当前发送速率（字节/秒）。诊断用。</summary>
     public long RateBytesPerSec { get { lock (_gate) return _rate; } }
@@ -66,16 +68,29 @@ public sealed class MediaPacer
         lock (_gate)
         {
             Refill(nowMs);
-            if (_tokens < bytes) return false;
-            _tokens -= bytes;
-            return true;
+            if (_tokens >= bytes)
+            {
+                _tokens -= bytes;
+                return true;
+            }
+            // v1.2.53 死锁修复：桶已满（链路空闲攒满信用）时允许透支发整帧。
+            // 否则「一帧大小 > 桶容量」时（低速率 × 大变化帧）永远满足不了预算，
+            // 画面永久冻结——现场复现：拖动窗口触发 135 块大帧 → RTT 排队连环
+            // 降速到下限 → 桶 50KB < 预支 128KB → 35 秒零帧。满桶透支的债务
+            // 有硬上限（max(2×帧, 256KB)），透支后桶变负、回填变慢，不会连续超发。
+            if (_tokens >= Burst() - 1 && bytes - _tokens <= Math.Max(bytes * 2, 256 * 1024))
+            {
+                _tokens -= bytes;
+                return true;
+            }
+            return false;
         }
     }
 
     /// <summary>
-    /// 交互帧（用户正在操作时的画面反馈）专用取预算（v1.2.52）。
-    /// 允许有限透支：桶可借到 -(max(64KB, 速率×150ms))，保证操作反馈帧不被
-    /// 常规预算饿死——「点了没反应」比画面晚一帧糟糕得多。透支上限随速率收缩，
+    /// 交互帧（用户正在操作时的画面反馈）专用取预算（v1.2.52，v1.2.53 调整）。
+    /// 允许有限透支：下限 -max(96KB, 速率×150ms)，保证操作反馈帧不被常规预算
+    /// 饿死——「点了没反应」比画面晚一帧糟糕得多。透支上限随速率收缩，
     /// 链路真拥塞时（速率降）可透支量也同步变小，不会失控。
     /// </summary>
     public bool TryConsumeInteractive(long bytes, long nowMs)
@@ -83,7 +98,7 @@ public sealed class MediaPacer
         lock (_gate)
         {
             Refill(nowMs);
-            var floor = -Math.Max(64 * 1024, _rate * 150 / 1000.0);
+            var floor = -Math.Max(96 * 1024, _rate * 150 / 1000.0);
             if (_tokens - bytes < floor) return false;
             _tokens -= bytes;
             return true;
@@ -122,6 +137,24 @@ public sealed class MediaPacer
                 {
                     _rate = Math.Min(MaxRateBps, (long)(_rate * 1.25));
                 }
+            }
+
+            // v1.2.53 基础 RTT 重锚定：速率贴在下限持续 10 秒且排队持续超标，
+            // 说明 base 钉在了一个过低的值（会话早期链路极好的瞬间被锚定），
+            // 此后这条链路的正常波动永远被判拥塞 → 速率永久下限 → 配合大帧
+            // 死锁就是 35 秒零帧。重锚定到当前样本，让速率评估重新开始。
+            if (_rate <= MinRateBps && queue > QueueDelayTargetMs)
+            {
+                if (_floorSinceMs == 0) _floorSinceMs = nowMs;
+                else if (nowMs - _floorSinceMs >= 10_000)
+                {
+                    _baseRttMs = rttMs;
+                    _floorSinceMs = 0;
+                }
+            }
+            else
+            {
+                _floorSinceMs = 0;
             }
         }
     }

@@ -197,7 +197,13 @@ public sealed class ScreenPipeline : IDisposable
         };
         _cursorThread.Start(_cts.Token);
 
-        // 3) 所有可能失败的初始化都做完，最后才启动画面循环。
+        // 3) 隐藏被控端系统光标（v1.2.53）：控制端已经本地合成光标（跟手、零延迟），
+        //    被控端桌面若存在软件光标合成（指针轨迹/某些驱动），DXGI 桌面图会把真实
+        //    光标采进画面 → 控制端看到「跟手的合成光标 + 滞后的画面内光标」双鼠标。
+        //    隐藏是远控软件的标准做法。失败只记日志，不影响会话。
+        HostCursorSuppressor.Start();
+
+        // 4) 所有可能失败的初始化都做完，最后才启动画面循环。
         //    v1.2.37 把循环放在最前面，Start() 抛异常后循环仍在跑，
         //    会话销毁后继续用已释放的 SessionCrypto 加密 → 满屏 ObjectDisposedException。
         _loop = Task.Run(() => LoopAsync(_cts.Token));
@@ -558,7 +564,13 @@ public sealed class ScreenPipeline : IDisposable
         {
             // 不论编码成功与否都记时：编码持续失败时不能退化成每 1ms 发一包
             _lastCursorIconAt = now;
-            icon = GdiScreenSource.EncodeIconPng(c.Handle);
+            // 系统光标已被隐藏时（v1.2.53），GetCursorInfo 拿到的是透明光标——
+            // 直接编码会让控制端收到全透明图标、精灵消失。改用替换前留存的
+            // 默认箭头副本，控制端外观保持正常（位置回报不受影响）。
+            var iconHandle = HostCursorSuppressor.Active && HostCursorSuppressor.ArrowIconHandle != IntPtr.Zero
+                ? HostCursorSuppressor.ArrowIconHandle
+                : c.Handle;
+            icon = GdiScreenSource.EncodeIconPng(iconHandle);
         }
 
         // 带上热点：控制端本地预测光标位置时要靠它把箭头尖端对齐到指针下
@@ -752,6 +764,9 @@ public sealed class ScreenPipeline : IDisposable
             _timerPeriodSet = false;
             try { NativeTimeEndPeriod(1); } catch { /* 降级路径：恢复失败也不影响关会话 */ }
         }
+
+        // 会话结束恢复被控端系统光标（与 Start 中的隐藏配对；异常退出由下次启动 RecoverIfNeeded 兜底）
+        HostCursorSuppressor.Stop();
     }
 
     // 方法名带 Native 前缀时，P/Invoke 默认要找的同名导出（NativeTimeBeginPeriod）

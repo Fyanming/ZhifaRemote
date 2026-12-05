@@ -77,18 +77,56 @@ public class MediaPacerTests
     {
         var pacer = new MediaPacer();
         pacer.OnRttSample(30, nowMs: 0);
-        for (var i = 0; i < 50; i++)
-            pacer.OnRttSample(1000, nowMs: 250 + i * 250); // 持续严重排队
+        for (var i = 0; i < 20; i++)
+            pacer.OnRttSample(1000, nowMs: 250 + i * 250); // 持续严重排队（5 秒内，不触发重锚定）
         Assert.Equal(MediaPacer.MinRateBps, pacer.RateBytesPerSec);
+    }
+
+    [Fact]
+    public void FullBucket_AllowsBigFrame_WhenFrameExceedsCapacity()
+    {
+        // v1.2.53 死锁回归测试：低速率（桶 50KB）+ 大变化帧（128KB）时，
+        // 旧逻辑 TryConsume 永远失败 → 画面永久冻结（现场 35 秒零帧）。
+        var pacer = new MediaPacer();
+        pacer.OnRttSample(30, nowMs: 0);
+        for (var i = 0; i < 20; i++)
+            pacer.OnRttSample(1000, nowMs: 250 + i * 250); // 打到下限 500KB/s，桶容量 50KB
+        // 桶已攒满（50KB）时，128KB 的大帧必须允许透支发出
+        Assert.True(pacer.TryConsume(128 * 1024, nowMs: 10_000),
+            "满桶 + 大帧：必须允许透支，否则画面死锁");
+        // 透支后桶为负，立刻再取小额也要等回填
+        Assert.False(pacer.TryConsume(64 * 1024, nowMs: 10_000));
+    }
+
+    [Fact]
+    public void PartiallyDrained_BigFrame_Waits()
+    {
+        // 桶未满时维持正常限流：大帧不许透支
+        var pacer = new MediaPacer();
+        Assert.True(pacer.TryConsume(100 * 1024, nowMs: 0)); // 150K 桶消耗 100K → 剩 50K，不满
+        Assert.False(pacer.TryConsume(800 * 1024, nowMs: 0));
+    }
+
+    [Fact]
+    public void FloorStuckTenSeconds_ReanchorsBaseRtt()
+    {
+        // v1.2.53 重锚定回归：base 钉死过低时速率永久贴下限（配合大帧即死锁）。
+        // 贴底 10 秒后 base 必须重锚定，速率能重新爬升。
+        var pacer = new MediaPacer();
+        pacer.OnRttSample(30, nowMs: 0);
+        for (var i = 0; i < 80; i++)
+            pacer.OnRttSample(1000, nowMs: 250 + i * 250); // 持续 20 秒"排队"
+        // 重锚定后 base≈1000，queue=0 → 速率开始爬升
+        Assert.True(pacer.RateBytesPerSec > MediaPacer.MinRateBps,
+            $"重锚定后速率应高于下限，实际 {pacer.RateBytesPerSec}");
+        Assert.True(pacer.Rtt.Base > 100, $"base 应重锚定到高值，实际 {pacer.Rtt.Base}");
     }
 
     [Fact]
     public void InteractiveBudget_AllowsOverdraft_ButNotUnbounded()
     {
         var pacer = new MediaPacer();
-        // 常规预算不足
-        Assert.False(pacer.TryConsume(800_000, nowMs: 0));
-        // 交互旁路允许透支（下限 -max(64KB, 速率×150ms) = -225KB）
+        // 交互旁路允许透支（下限 -max(96KB, 速率×150ms) = -225KB）
         Assert.True(pacer.TryConsumeInteractive(300_000, nowMs: 0));
         // 透支也有底：超过 -225KB 就拒绝
         Assert.False(pacer.TryConsumeInteractive(200_000, nowMs: 0));
@@ -137,10 +175,21 @@ public class MediaBudgetGateTests
     public async Task StableUdp_BudgetExceeded_Denies()
     {
         await using var session = NewSession(new StableUdp());
-        // 1MB > 任何速率下的突发容量（上限 8MB/s × 100ms = 800KB）→ 必然拒绝
+        // 先消耗掉一部分，让桶不满——不满桶时不允许大帧透支
+        Assert.True(session.TryConsumeMediaBudget(100_000));
+        // 1MB > 剩余突发容量 → 拒绝（画面管线跳过本帧，8ms 后重试）
         Assert.False(session.TryConsumeMediaBudget(1_000_000));
-        // 小块预算充足 → 放行
+        // 小块在剩余预算内 → 放行
         Assert.True(session.TryConsumeMediaBudget(1_000));
+    }
+
+    [Fact]
+    public async Task StableUdp_FullBucket_BigFrame_AllowsDebtBurst()
+    {
+        // v1.2.53 死锁回归：满桶 + 大变化帧（128KB）必须放行——v1.2.52 在
+        // 「低速率 × 大帧」时预算永远不满足，画面冻结 35 秒（现场日志复现）。
+        await using var session = NewSession(new StableUdp());
+        Assert.True(session.TryConsumeMediaBudget(128 * 1024));
     }
 }
 

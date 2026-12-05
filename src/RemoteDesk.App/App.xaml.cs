@@ -24,6 +24,10 @@ public partial class App : Application
 
         base.OnStartup(e);
 
+        // 上次异常退出可能遗留「系统光标被隐藏」的状态（被控端隐藏光标是会话级行为，
+        // 崩溃时来不及恢复）：启动第一时间查标记文件并恢复，避免用户桌面没光标。
+        Media.HostCursorSuppressor.RecoverIfNeeded();
+
         // 单实例：两个实例同时登录同一台设备，服务端上会互相把对方挤成离线，
         // 表现为「设备列表里本机一会儿在线一会儿离线」，极难排查。
         _singleInstance = new Mutex(initiallyOwned: true, @"Local\ZhifaRemote.SingleInstance", out var isFirst);
