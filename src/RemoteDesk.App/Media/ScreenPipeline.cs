@@ -565,12 +565,13 @@ public sealed class ScreenPipeline : IDisposable
             // 不论编码成功与否都记时：编码持续失败时不能退化成每 1ms 发一包
             _lastCursorIconAt = now;
             // 系统光标已被隐藏时（v1.2.53），GetCursorInfo 拿到的是透明光标——
-            // 直接编码会让控制端收到全透明图标、精灵消失。改用替换前留存的
-            // 默认箭头副本，控制端外观保持正常（位置回报不受影响）。
-            var iconHandle = HostCursorSuppressor.Active && HostCursorSuppressor.ArrowIconHandle != IntPtr.Zero
-                ? HostCursorSuppressor.ArrowIconHandle
-                : c.Handle;
-            icon = GdiScreenSource.EncodeIconPng(iconHandle);
+            // 直接编码会让控制端收到全透明图标、精灵消失。
+            // v1.2.55：用替换**之前**预编码好的箭头 PNG（活体句柄路径，与历史渲染
+            // 完全一致）。v1.2.53 曾改用 CopyIcon 副本，WPF 的 HIcon 转换把副本的
+            // AND 掩码平面画成箭头下方一条黑线（现场截图实锤）。
+            icon = HostCursorSuppressor.Active && HostCursorSuppressor.ArrowIconPng is { Length: > 8 }
+                ? HostCursorSuppressor.ArrowIconPng
+                : GdiScreenSource.EncodeIconPng(c.Handle);
         }
 
         // 带上热点：控制端本地预测光标位置时要靠它把箭头尖端对齐到指针下
