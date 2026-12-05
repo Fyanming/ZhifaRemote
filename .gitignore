@@ -18,3 +18,9 @@ TestResults/
 
 ## 运行时数据
 *.dat.tmp
+
+## 本地运维脚本（含服务器凭据，禁止入库）
+tools/ssh/
+
+## 会话上传文件
+.uploads/
