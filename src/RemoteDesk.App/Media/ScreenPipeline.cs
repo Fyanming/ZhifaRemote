@@ -105,6 +105,12 @@ public sealed class ScreenPipeline : IDisposable
     private int _lastDirtyCount = -1;
     private long _cursorCaptureFails;
 
+    /// <summary>v1.2.58 区域锁定完整性：采集分辨率偏离锁定区域的连续次数（见 CheckRegionIntegrity）。</summary>
+    private int _regionMismatchCount;
+
+    /// <summary>管线宿主（SessionCoordinator），需要整条管线重建时回调其 RestartPipeline。</summary>
+    internal Action<string>? OwnerRestartRequested;
+
     /// <summary>输入唤醒时画面的最小间隔（约 125Hz），再快 CPU 和带宽吃不消。</summary>
     private const double WakeIntervalMs = 8;
 
@@ -163,6 +169,42 @@ public sealed class ScreenPipeline : IDisposable
         AppLog.Info($"屏幕采集已就绪 [{_source.Name}] {_source.Width}×{_source.Height}"
                     + (HasRegion ? $"（虚拟屏 @({_regionX},{_regionY})）" : ""));
         return true;
+    }
+
+    /// <summary>
+    /// v1.2.58：采集源打开后若实际分辨率与请求的虚拟屏区域不符，自动重启整条管线
+    /// 重新走「虚拟屏锁定」。背景：虚拟屏锁定走 GDI 区域采集；用户随后在系统设置里
+    /// 改虚拟屏分辨率时，Windows 可能把虚拟显示器顶到主屏（桌面 (0,0)）——DXGI
+    /// 主屏采集立即得手，区域锁定被永久绕过。表现：会话中途突然看到被控端整块
+    /// 物理桌面（含隐私窗口），虚拟屏形同虚设；画质切换（RestartPipeline）都会
+    /// 恢复锁定，所以表现为「重新连接就好」。现在发现偏差就回请求的 1024×768
+    /// 区域重建，偏差持续 3 次才动手（给系统完成分辨率切换的缓冲），分辨率一致
+    /// 或已带区域时不触发。
+    /// </summary>
+    public void CheckRegionIntegrity()
+    {
+        if (!HasRegion || _source is null) return;
+        if (_source.Width == _regionW && _source.Height == _regionH) return;
+
+        lock (_sourceLock)
+        {
+            // 双检：拿锁期间分辨率可能已被前一次 CheckRegionIntegrity 修正
+            if (!HasRegion || _source.Width == _regionW && _source.Height == _regionH) return;
+
+            _regionMismatchCount++;
+            AppLog.Warn($"采集分辨率偏离虚拟屏锁定区域（当前 {_source.Width}×{_source.Height}，"
+                        + $"锁定 {_regionW}×{_regionH}，连续第 {_regionMismatchCount} 次）");
+            if (_regionMismatchCount < 3) return;
+
+            _regionMismatchCount = 0;
+            AppLog.Warn("判定虚拟屏被顶到主屏（用户改过虚拟屏分辨率），重建采集源恢复区域锁定");
+        }
+
+        // 锁外重建：RestartPipeline 复用 StartHostPipelineAsync 的建闸门/启动循环，
+        // 是既有线程安全路径（画质切换走的就是它）。采集源尺寸变化意味着差分器
+        // 基准与画布尺寸脱节，Start 里本就强制关键帧，画布会按新帧头重建。
+        try { OwnerRestartRequested?.Invoke("虚拟屏锁定丢失，重建采集"); }
+        catch (Exception ex) { AppLog.Warn("虚拟屏锁定重建请求失败：" + ex.Message); }
     }
 
     public void Start(RemoteSession session)
@@ -378,6 +420,10 @@ public sealed class ScreenPipeline : IDisposable
             try
             {
                 var now = Environment.TickCount64;
+
+                // v1.2.58 区域锁定完整性巡检：采集分辨率偏离虚拟屏锁定区域（虚拟屏被
+                // 顶到主屏）时重建管线。放在会话检查之后，未建连时纯读两个 int，零开销。
+                CheckRegionIntegrity();
 
                 // ---------- 画面 ----------
                 // 有输入时临时进入"响应模式"：间隔压到 WakeIntervalMs，让悬停/点击反馈

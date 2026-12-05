@@ -83,6 +83,10 @@ public sealed class SessionCoordinator : IAsyncDisposable
         var next = BuildPipeline(quality, maxFps);
         if (!next.Open()) return;
 
+        // v1.2.58：管线自愈重建（虚拟屏锁定丢失）挂钩——用当前设置的原参数重建，
+        // 与画质切换共用 RestartPipeline 的关旧建新路径。
+        next.OwnerRestartRequested = _ => RestartPipeline(Settings.Current.Quality, Settings.Current.MaxFps);
+
         next.Start(session);
         _pipeline = next;
     }
@@ -601,6 +605,10 @@ public sealed class SessionCoordinator : IAsyncDisposable
                 }
                 pipeline.Start(session);
                 _pipeline = pipeline;
+
+                // v1.2.58：管线自愈重建（虚拟屏锁定丢失）挂钩。
+                pipeline.OwnerRestartRequested = _ => RestartPipeline(Settings.Current.Quality, Settings.Current.MaxFps);
+
                 AppLog.Info($"画面管线已启动（第 {attempt} 次尝试）");
 
                 // 隐私屏：等管线在虚拟屏上跑起来再关物理屏才安全——
