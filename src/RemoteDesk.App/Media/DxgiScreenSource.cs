@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Linq;
+using RemoteDesk.App.Services;
 using SharpDX;
 using SharpDX.Direct3D11;
 using SharpDX.DXGI;
@@ -83,30 +86,53 @@ public sealed class DxgiScreenSource : IScreenSource
         try
         {
             _factory = new Factory1();
+
+            // v1.2.57：不再盲取「第一块适配器的第一个输出」。装了隐私屏虚拟显示器后，
+            // 输出枚举顺序不再保证 output0 = 用户正在看的主屏——抓错输出就是「连上了、
+            // 注入也生效，但画面永远 dirty=0」（采集区域是一块静态输出，真实桌面在
+            // 另一块输出上），用户看到的就是"时好时坏"。主屏在桌面坐标里恒以 (0,0)
+            // 为左上角（克隆屏共享同一 bounds，抓哪块都一样），按这个标准挑输出，
+            // 主屏候选排最前，其余按枚举顺序兜底。
+            var candidates = new List<(int Adapter, int Output, int Width, int Height,
+                                       int Left, int Top, bool Primary)>();
             for (var a = 0; a < _factory.GetAdapterCount(); a++)
             {
-                Adapter1? adapter = null;
                 try
                 {
-                    adapter = _factory.GetAdapter1(a);
-                    if (adapter.GetOutputCount() == 0)
+                    using var adapter = _factory.GetAdapter1(a);
+                    var count = adapter.GetOutputCount();
+                    for (var o = 0; o < count; o++)
                     {
-                        adapter.Dispose();
-                        continue;
+                        try
+                        {
+                            using var output = adapter.GetOutput(o);
+                            var desc = output.Description;
+                            var w = desc.DesktopBounds.Right - desc.DesktopBounds.Left;
+                            var h = desc.DesktopBounds.Bottom - desc.DesktopBounds.Top;
+                            if (w <= 0 || h <= 0) continue;
+                            var l = desc.DesktopBounds.Left;
+                            var t = desc.DesktopBounds.Top;
+                            var primary = l <= 0 && t <= 0 && desc.DesktopBounds.Right > 0
+                                          && desc.DesktopBounds.Bottom > 0;
+                            candidates.Add((a, o, w, h, l, t, primary));
+                        }
+                        catch { /* 单个输出枚举失败，跳过 */ }
                     }
+                }
+                catch { /* 适配器枚举失败，跳过 */ }
+            }
 
-                    using var output = adapter.GetOutput(0);
-                    var desc = output.Description;
-                    var w = desc.DesktopBounds.Right - desc.DesktopBounds.Left;
-                    var h = desc.DesktopBounds.Bottom - desc.DesktopBounds.Top;
-                    if (w <= 0 || h <= 0)
-                    {
-                        adapter.Dispose();
-                        continue;
-                    }
+            foreach (var c in candidates.OrderByDescending(x => x.Primary))
+            {
+                Adapter1? adapter = null;
+                Device? device = null;
+                try
+                {
+                    adapter = _factory.GetAdapter1(c.Adapter);
+                    using var output = adapter.GetOutput(c.Output);
 
                     // 用「同一块 adapter」创建 D3D11 设备——跨适配器 DuplicateOutput 会失败。
-                    var device = new Device(adapter, DeviceCreationFlags.BgraSupport);
+                    device = new Device(adapter, DeviceCreationFlags.BgraSupport);
                     using var output1 = output.QueryInterface<Output1>();
                     var dup = output1.DuplicateOutput(device);
 
@@ -114,16 +140,16 @@ public sealed class DxgiScreenSource : IScreenSource
                     _adapter = adapter;
                     _device = device;
                     _dup = dup;
-                    _width = w;
-                    _height = h;
-                    OriginX = desc.DesktopBounds.Left;
-                    OriginY = desc.DesktopBounds.Top;
-                    _buffer = new byte[w * h * 4];
+                    _width = c.Width;
+                    _height = c.Height;
+                    OriginX = c.Left;
+                    OriginY = c.Top;
+                    _buffer = new byte[c.Width * c.Height * 4];
 
-                    _staging = new Texture2D(_device, new Texture2DDescription
+                    _staging = new Texture2D(device, new Texture2DDescription
                     {
-                        Width = w,
-                        Height = h,
+                        Width = c.Width,
+                        Height = c.Height,
                         MipLevels = 1,
                         ArraySize = 1,
                         Format = Format.B8G8R8A8_UNorm,
@@ -139,7 +165,7 @@ public sealed class DxgiScreenSource : IScreenSource
                     if (!_cursor.Open(OriginX, OriginY, _width, _height))
                     {
                         Reset();
-                        return false;
+                        continue; // 这个输出连不上光标源，换下一个候选
                     }
 
                     // 预热：拿到第一帧真实像素，避免首帧发出全黑全量帧。
@@ -167,13 +193,17 @@ public sealed class DxgiScreenSource : IScreenSource
                         catch { /* 预填充失败不影响 DXGI 主路径 */ }
                     }
 
+                    AppLog.Info($"DXGI 采集目标：adapter={c.Adapter} output={c.Output} "
+                                + $"{c.Width}×{c.Height} @({c.Left},{c.Top})"
+                                + (c.Primary ? "（主屏）" : "（非主屏！）"));
                     return true;
                 }
                 catch
                 {
+                    device?.Dispose();
                     adapter?.Dispose();
                     Reset();
-                    // 这块 adapter 不行，试下一块（例如跳过 Microsoft Basic Render Driver）
+                    // 这个 output 打不开（被 OBS/录屏占用、不支持复制等），试下一个候选
                 }
             }
         }
