@@ -183,26 +183,32 @@ public sealed class ScreenPipeline : IDisposable
     /// </summary>
     public void CheckRegionIntegrity()
     {
-        if (!HasRegion || _source is null) return;
-        if (_source.Width == _regionW && _source.Height == _regionH) return;
-
-        lock (_sourceLock)
+        // 宽松轮询：读两个 int + 原子计数，无锁。竞态无害——最坏是计数少记一次，
+        // 偏差持续存在时下一 tick 照样累计到 3。
+        if (!HasRegion) return;
+        if (_source.Width == _regionW && _source.Height == _regionH)
         {
-            // 双检：拿锁期间分辨率可能已被前一次 CheckRegionIntegrity 修正
-            if (!HasRegion || _source.Width == _regionW && _source.Height == _regionH) return;
-
-            _regionMismatchCount++;
-            AppLog.Warn($"采集分辨率偏离虚拟屏锁定区域（当前 {_source.Width}×{_source.Height}，"
-                        + $"锁定 {_regionW}×{_regionH}，连续第 {_regionMismatchCount} 次）");
-            if (_regionMismatchCount < 3) return;
-
-            _regionMismatchCount = 0;
-            AppLog.Warn("判定虚拟屏被顶到主屏（用户改过虚拟屏分辨率），重建采集源恢复区域锁定");
+            // 分辨率一致：清除偏差计数（分辨率切回/管线重建后的常态）
+            if (Volatile.Read(ref _regionMismatchCount) != 0)
+                Interlocked.Exchange(ref _regionMismatchCount, 0);
+            return;
         }
 
-        // 锁外重建：RestartPipeline 复用 StartHostPipelineAsync 的建闸门/启动循环，
-        // 是既有线程安全路径（画质切换走的就是它）。采集源尺寸变化意味着差分器
-        // 基准与画布尺寸脱节，Start 里本就强制关键帧，画布会按新帧头重建。
+        var mismatch = Interlocked.Increment(ref _regionMismatchCount);
+        if (mismatch == 1 || mismatch == 2)
+        {
+            AppLog.Warn($"采集分辨率偏离虚拟屏锁定区域（当前 {_source.Width}×{_source.Height}，"
+                        + $"锁定 {_regionW}×{_regionH}，连续第 {mismatch} 次）");
+            return;
+        }
+        if (mismatch > 3) return; // 重建请求已发出，等新管线接管（换代保护会丢弃旧循环）
+
+        Interlocked.Exchange(ref _regionMismatchCount, 0);
+        AppLog.Warn("判定虚拟屏被顶到主屏（用户改过虚拟屏分辨率），重建采集源恢复区域锁定");
+
+        // 重建走 SessionCoordinator.RestartPipeline（关旧建新 + 换代保护，
+        // 画质切换用的同一条线程安全路径）。采集源尺寸变化意味着差分器基准
+        // 与画布尺寸脱节，新管线 Start 时本就强制关键帧，画布按新帧头重建。
         try { OwnerRestartRequested?.Invoke("虚拟屏锁定丢失，重建采集"); }
         catch (Exception ex) { AppLog.Warn("虚拟屏锁定重建请求失败：" + ex.Message); }
     }
