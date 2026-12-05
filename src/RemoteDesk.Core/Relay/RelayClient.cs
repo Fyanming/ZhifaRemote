@@ -91,6 +91,7 @@ public sealed class RelayClient : IAsyncDisposable
 
         var uri = BuildUri(ticket.RelayUrl, ticket.Ticket);
         var ws = new ClientWebSocket();
+        ConfigureLiveness(ws.Options);
         ws.Options.CollectHttpResponseDetails = true;
         if (uri.Scheme == "wss")
         {
@@ -114,6 +115,14 @@ public sealed class RelayClient : IAsyncDisposable
         _receiveLoop = Task.Run(() => ReceiveLoopAsync(ws, _loopCts.Token));
         _keepAliveLoop = Task.Run(() => KeepAliveLoopAsync(_loopCts.Token));
     }
+
+    /// <summary>
+    /// WS 协议层存活探测（v1.2.51）。默认 2 分钟的保活间隔对 frp 内网穿透隧道太慢：
+    /// 隧道闪断后空闲连接可能被中间设备悄悄回收。15 秒一次协议 Ping 让链路保持活跃，
+    /// 配合会话层的 LinkWatchdog 双保险。
+    /// </summary>
+    internal static void ConfigureLiveness(ClientWebSocketOptions options)
+        => options.KeepAliveInterval = TimeSpan.FromSeconds(15);
 
     /// <summary>
     /// relayUrl 可能已经带 query（未来若加参数），这里统一用 UriBuilder 拼，

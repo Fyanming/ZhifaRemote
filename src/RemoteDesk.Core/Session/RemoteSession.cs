@@ -241,8 +241,58 @@ public sealed class RemoteSession : IAsyncDisposable
         _relay.BinaryReceived += OnBinary;
         _relay.PeerLeft += OnPeerLeft;
         _pump = Task.Run(PumpAsync);
+        _linkLoop = Task.Run(() => LinkKeepAliveLoopAsync(_lifetime.Token));
         // 订阅之前到达的帧（建连瞬间的对端 hello 就属于这一类）在这里补发
         _relay.FlushPendingBinary();
+    }
+
+    /// <summary>链路存活看门狗（v1.2.51）：任何入站字节都刷新时刻，超时判死。</summary>
+    private readonly LinkWatchdog _link = new(Environment.TickCount64);
+    private Task? _linkLoop;
+    private const int LinkKeepAliveIntervalMs = 10_000;
+    private const long LinkStaleTimeoutMs = 35_000;
+
+    /// <summary>
+    /// 会话层双向心跳 + 假死判死（v1.2.51）。每 10 秒经中继发一帧会话 KeepAlive
+    ///（服务端按普通数据帧转发，对端 HandleFrame 直接忽略，但入站时刻被刷新）；
+    /// 若 35 秒没收到任何入站字节，判定链路死亡并触发 Failed——把「TCP 半开、
+    /// 数据进黑洞」的假死会话转成明确的错误提示，而不是让控制端永远等待画面。
+    /// 发送失败只记 Trace 不判死：打洞成功时中继断了也能继续跑媒体，不应误杀。
+    /// </summary>
+    private async Task LinkKeepAliveLoopAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(LinkKeepAliveIntervalMs));
+        while (true)
+        {
+            try
+            {
+                if (!await timer.WaitForNextTickAsync(ct).ConfigureAwait(false)) break;
+            }
+            catch (OperationCanceledException) { break; }
+
+            try
+            {
+                if (State != SessionState.Active || !_sessionEstablished) continue;
+                if (_link.IsStale(Environment.TickCount64, LinkStaleTimeoutMs))
+                {
+                    FailLink("链路无响应超过 35 秒：服务器中继或对端连接已中断，请重新连接");
+                    return;
+                }
+                await _relay.SendAsync(
+                    FrameCodec.BuildKeepAlive(_cryptoSessionId, _crypto), ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { break; }
+            catch (Exception ex)
+            {
+                Trace?.Invoke($"会话心跳发送失败（忽略，等待看门狗判死）：{ex.Message}");
+            }
+        }
+    }
+
+    private void FailLink(string message)
+    {
+        SetState(SessionState.Failed);
+        Failed?.Invoke(new SessionFailedEventArgs { Message = message });
     }
 
     /// <summary>
@@ -531,6 +581,9 @@ public sealed class RemoteSession : IAsyncDisposable
 
     private void HandleFrame(byte[] raw)
     {
+        // 任何入站字节都证明链路活着（v1.2.51 看门狗）——放在所有校验之前，
+        // 哪怕是格式错误的帧也算「对端还在说话」。
+        _link.RecordInbound(Environment.TickCount64);
         if (raw.Length < FrameHeader.Size) return;
         var probe = FrameHeader.Read(raw);
         Trace?.Invoke($"入站 {raw.Length}B type={probe.Type} sid={probe.SessionId:x8} phase={(raw.Length > FrameHeader.Size ? raw[FrameHeader.Size] : -1)}");
@@ -932,6 +985,10 @@ public sealed class RemoteSession : IAsyncDisposable
         if (_pump is not null)
         {
             try { await _pump.ConfigureAwait(false); } catch { /* ignore */ }
+        }
+        if (_linkLoop is not null)
+        {
+            try { await _linkLoop.ConfigureAwait(false); } catch { /* ignore */ }
         }
         _crypto?.Dispose();
         _ephemeral.Dispose();

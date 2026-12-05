@@ -39,7 +39,7 @@
                         IsHitTestVisible="False">
                 <TextBlock Text="正在等待对方画面…" Foreground="#99FFFFFF"
                            FontSize="{StaticResource FontBodySmall}" HorizontalAlignment="Center" />
-                <TextBlock Text="首帧通常在 1 秒内到达" Foreground="#66FFFFFF"
+                <TextBlock x:Name="PlaceholderHint" Text="首帧通常在 1 秒内到达" Foreground="#66FFFFFF"
                            FontSize="{StaticResource FontCaption}" Margin="0,6,0,0"
                            HorizontalAlignment="Center" />
             </StackPanel>

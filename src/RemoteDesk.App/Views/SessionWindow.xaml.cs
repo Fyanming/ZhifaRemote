@@ -94,6 +94,17 @@ public partial class SessionWindow : Window
         _stats = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(500) };
         _stats.Tick += (_, _) => TickStats();
 
+        // v1.2.51：首帧 20 秒未到，把「首帧通常在 1 秒内到达」换成可操作的提示。
+        // 会话层的看门狗（35s 判死）负责把假死转成错误弹窗；这里负责还没判死前的等待期。
+        var hintTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
+        hintTimer.Tick += (_, _) =>
+        {
+            hintTimer.Stop();
+            if (Placeholder.Visibility == Visibility.Visible)
+                PlaceholderHint.Text = "长时间未收到画面：对方可能已锁屏/采集失败，或服务器链路中断。可断开重试";
+        };
+        hintTimer.Start();
+
         Title = target.HostName + " — 纸伐远程";
 
         Loaded += OnLoaded;
