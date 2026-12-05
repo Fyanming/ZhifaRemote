@@ -3,6 +3,7 @@
 
 Usage: python rdupload.py <relay|punch> <localPath> <remotePath>
 """
+import os
 import sys
 import paramiko
 
@@ -11,10 +12,13 @@ try:
 except Exception:
     pass
 
-HOSTS = {
-    "relay": dict(hostname="114.55.178.114", port=22266, username="root", password="luoboya666"),
-    "punch": dict(hostname="47.114.87.165", port=22, username="admin", password="Fym123456"),
-}
+def host_config(key):
+    prefix = f"RD_SSH_{key.upper()}_"
+    host, user, password = (os.environ.get(prefix + n) for n in ("HOST", "USER", "PASSWORD"))
+    if not host or not user or not password:
+        raise SystemExit(f"请设置 {prefix}HOST、{prefix}USER、{prefix}PASSWORD")
+    return dict(hostname=host, port=int(os.environ.get(prefix + "PORT", "22")),
+                username=user, password=password)
 
 
 def main():
@@ -24,7 +28,7 @@ def main():
     key, local, remote = sys.argv[1], sys.argv[2], sys.argv[3]
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    client.connect(timeout=15, banner_timeout=15, auth_timeout=15, **HOSTS[key])
+    client.connect(timeout=15, banner_timeout=15, auth_timeout=15, **host_config(key))
     sftp = client.open_sftp()
     sftp.put(local, remote)
     st = sftp.stat(remote)

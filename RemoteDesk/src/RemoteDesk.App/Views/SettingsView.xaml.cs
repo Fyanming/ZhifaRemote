@@ -17,7 +17,7 @@ public partial class SettingsView : UserControl
     public SettingsView()
     {
         InitializeComponent();
-        VersionText.Text = $"RemoteDesk 版本 {AppInfo.Version}";
+        VersionText.Text = $"纸伐远程版本 {AppInfo.Version}";
         Loaded += (_, _) =>
         {
             LoadValues();

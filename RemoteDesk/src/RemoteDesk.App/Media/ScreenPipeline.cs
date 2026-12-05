@@ -93,6 +93,13 @@ public sealed class ScreenPipeline : IDisposable
         Interlocked.Exchange(ref _videoForceKeyframe, 1);
     }
 
+    /// <summary>控制端报告 JPEG 包组缺失：强制下一帧全量，并允许下一轮发新的组号。</summary>
+    public void RequestFullRefresh()
+    {
+        Volatile.Write(ref _keyframeRequested, 1);
+        Interlocked.Exchange(ref _videoForceKeyframe, 1);
+    }
+
     /// <summary>
     /// 请求立刻回报一帧光标位置（控制端结束本地预测前发来的同步请求，v1.2.46）。
     /// 只置标志、不直接发：发送动作留给光标线程，避免跨线程碰 _session 与图标编码。
@@ -148,8 +155,19 @@ public sealed class ScreenPipeline : IDisposable
     private bool _videoDecided;
     private uint _videoFrameId;
     private int _videoForceKeyframe = 1;
+    private int _videoFallbackRequested;
+    private int _videoProbeStarted;
+    private int _videoWaitingForKeyframe = 1;
+    private int _videoNoIdrCalls;
+    private uint _mediaGroupId;
+    private long _lastJpegPacketSentAt;
     private long _startedAt;
+    private readonly object _videoProbeGate = new();
+    private Task? _videoProbeTask;
+    private int _stopped;
     private Action? _keyframeHandler;
+    private Action? _fullRefreshHandler;
+    private Action? _videoFallbackHandler;
 
     /// <summary>当前画面编码方式（日志/HUD 诊断）。</summary>
     public string EncodingName => _encoder is not null
@@ -199,6 +217,7 @@ public sealed class ScreenPipeline : IDisposable
 
     public void Start(RemoteSession session)
     {
+        Volatile.Write(ref _stopped, 0);
         _session = session;
         _startedAt = Environment.TickCount64;
         Interlocked.Exchange(ref _sentCursorMessagesSinceStart, 0);
@@ -206,6 +225,10 @@ public sealed class ScreenPipeline : IDisposable
         // 控制端丢帧/解码失败时会请求关键帧：视频模式下立刻让下一帧变 IDR。
         _keyframeHandler = () => Interlocked.Exchange(ref _videoForceKeyframe, 1);
         session.VideoKeyframeRequested += _keyframeHandler;
+        _fullRefreshHandler = RequestFullRefresh;
+        session.MediaFullRefreshRequested += _fullRefreshHandler;
+        _videoFallbackHandler = () => Interlocked.Exchange(ref _videoFallbackRequested, 1);
+        session.VideoFallbackRequested += _videoFallbackHandler;
 
         _cts = new CancellationTokenSource();
 
@@ -448,8 +471,9 @@ public sealed class ScreenPipeline : IDisposable
                 _lastCaptureOk = true;
                 consecutiveErrors = 0;
 
-                // 视频编码器初始化：只做一次（内部会真正喂帧探测，可能阻塞几百毫秒到两秒）
-                if (_preferVideo && !_videoDecided) TryInitVideo();
+                // 先让 JPEG 首屏/全量包发出，再后台探测 H.264。
+                // 原来在第一帧之前同步探测，QSV 多候选可能阻塞数秒，控制端一直停在“等待画面”。
+                if (_preferVideo && !_videoDecided && SentFrames > 0) StartVideoProbe();
 
                 var sw = Stopwatch.StartNew();
                 var dirty = _differ.Diff(_source.Pixels, _source.Width, _source.Height, forceKeyframe);
@@ -458,23 +482,47 @@ public sealed class ScreenPipeline : IDisposable
                 _lastFrameStatic = dirty.Count == 0;
 
                 // ---------- 视频通道 ----------
+                var fallbackRequested = Interlocked.Exchange(ref _videoFallbackRequested, 0) != 0;
+                if (fallbackRequested)
+                {
+                    if (_encoder is not null) DisableVideo("控制端连续无法解码，回退 JPEG 全量");
+                    else _differ.Reset(); // 已是 JPEG 也必须补发全量，不能被“无脏区”跳过
+                    // DisableVideo/Reset 已清空差分基线；必须在本轮重新算一次全量脏区，
+                    // 否则沿用上面的 dirty=空，会出现“已回退却仍然不发画面”。
+                    forceKeyframe = true;
+                    dirty = _differ.Diff(_source.Pixels, _source.Width, _source.Height, true);
+                    _lastDirtyCount = dirty.Count;
+                    _lastFrameStatic = false;
+                }
+
                 if (_encoder is not null)
                 {
                     var requestKey = forceKeyframe || Interlocked.Exchange(ref _videoForceKeyframe, 0) != 0;
                     forceKeyframe = false;
 
-                    // 静止画面不编码：不产生流量，也不占 CPU；动一下立刻出帧
-                    if (dirty.Count == 0 && !requestKey) continue;
+                    // 静止画面不编码：不产生流量，也不占 CPU；动一下立刻出帧。
+                    // 但仍需媒体心跳，否则控制端无法区分“静止”和“视频链路停摆”。
+                    if (dirty.Count == 0 && !requestKey)
+                    {
+                        await SendMediaHeartbeatAsync(ct).ConfigureAwait(false);
+                        continue;
+                    }
 
                     var session0 = _session;
                     if (session0 is null) break;
                     await SendVideoFrameAsync(session0, requestKey, sw, ct).ConfigureAwait(false);
+                    // 编码器可能在本轮因持续无输出而自我禁用。下一轮必须用重置后的
+                    // 差分基线重发全量 JPEG，不能沿用上一轮“无脏区”的结论。
+                    forceKeyframe = _encoder is null;
                     continue;
                 }
 
                 if (dirty.Count == 0)
                 {
                     forceKeyframe = false;
+                    // 静止画面不重复编码，但每秒发一个空媒体包作为“采集/发送循环存活”
+                    // 心跳。控制端据此区分正常静止与真正的画面通道停摆。
+                    await SendMediaHeartbeatAsync(ct).ConfigureAwait(false);
                     continue;
                 }
 
@@ -488,7 +536,14 @@ public sealed class ScreenPipeline : IDisposable
                 }
 
                 long sentBytes = 0;
-                foreach (var packet in packets) sentBytes += packet.EstimatedSize;
+                var groupId = ++_mediaGroupId;
+                for (var i = 0; i < packets.Count; i++)
+                {
+                    packets[i].GroupId = groupId;
+                    packets[i].GroupIndex = (ushort)i;
+                    packets[i].GroupCount = (ushort)packets.Count;
+                    sentBytes += packets[i].EstimatedSize;
+                }
                 if (SentFrames == 0)
                 {
                     AppLog.Info($"首帧已发送：{_source.Width}×{_source.Height}，"
@@ -539,26 +594,39 @@ public sealed class ScreenPipeline : IDisposable
     ///   3. 本机探测到真正能出包的编码器（Intel QSV「只收不出」就是在这一步被挡掉）。
     /// 任何一项不满足都留在 JPEG 脏块模式，不影响可用性。
     /// </summary>
+    private void StartVideoProbe()
+    {
+        if (Interlocked.Exchange(ref _videoProbeStarted, 1) != 0) return;
+        _ = Task.Run(() =>
+        {
+            try { TryInitVideo(); }
+            catch (Exception ex) { AppLog.Warn("H.264 后台探测异常，继续使用 JPEG", ex); }
+        });
+    }
+
     private void TryInitVideo()
     {
         var session = _session;
-        if (session is null) return;
+        if (session is null || session.State != SessionState.Active) return;
 
         if (!session.PeerCapabilities.HasFlag(Capability.VideoH264))
         {
-            // 能力帧比 Established 晚到一点是常态，等 3 秒再下结论
-            if (Environment.TickCount64 - _startedAt < 3000) return;
+            // 能力帧比 Established 晚到一点是常态，等 3 秒再下结论。
+            // 探测只启动一次：能力尚未到达时保持 JPEG，之后由首帧循环再次检查。
+            if (Environment.TickCount64 - _startedAt < 3000)
+            {
+                // 下一轮再查；不要在能力帧到达前把 _videoDecided 永久置位。
+                Interlocked.Exchange(ref _videoProbeStarted, 0);
+                return;
+            }
             _videoDecided = true;
             AppLog.Info("对端不支持 H.264 解码，画面继续使用 JPEG 脏块");
             return;
         }
 
-        _videoDecided = true;
         var w = _source.Width;
         var h = _source.Height;
         var fps = Math.Max(1, _fps);
-        // 码率按「每像素每帧 0.05 bit」估算：1080p30 ≈ 3.1Mbps，2.5K30 ≈ 6.1Mbps，
-        // 上限 10Mbps（P2P 局域网足够，公网打洞质量差时也不会无限膨胀）。
         var bitrate = (int)Math.Clamp(w * (long)h * fps * 0.05, 1_500_000, 10_000_000);
 
         var encoder = MfH264Encoder.TryCreate(w, h, fps, bitrate, _hardwareAcceleration, out var error);
@@ -569,7 +637,17 @@ public sealed class ScreenPipeline : IDisposable
             return;
         }
 
+        // 会话可能在探测期间关闭：不能把新编码器挂到旧管线上。
+        if (_cts?.IsCancellationRequested != false || session.State != SessionState.Active)
+        {
+            encoder.Dispose();
+            return;
+        }
+
         _encoder = encoder;
+        _videoDecided = true;
+        _videoWaitingForKeyframe = 1;
+        _videoNoIdrCalls = 0;
         Interlocked.Exchange(ref _videoForceKeyframe, 1);
         AppLog.Info($"画面切换到视频通道：{EncodingName} {encoder.CodedWidth}×{encoder.CodedHeight}@{fps} "
                     + $"目标码率 {bitrate / 1000}kbps");
@@ -580,6 +658,12 @@ public sealed class ScreenPipeline : IDisposable
     {
         var encoder = _encoder;
         if (encoder is null) return;
+        if (requestKeyframe)
+        {
+            // 每次请求 IDR 后都先冻结 P 帧，直到真正的 IDR 输出。
+            Volatile.Write(ref _videoWaitingForKeyframe, 1);
+            _videoNoIdrCalls = 0;
+        }
 
         var frames = encoder.Encode(_source.Pixels, _source.Width * 4, requestKeyframe);
         LastEncodeMs = sw.Elapsed.TotalMilliseconds;
@@ -596,6 +680,19 @@ public sealed class ScreenPipeline : IDisposable
         var now = (uint)Environment.TickCount64;
         foreach (var frame in frames)
         {
+            // MFT 可能先输出 SPS/PPS 或非 IDR 帧。参考链尚未建立时，P 帧对控制端
+            // 没有意义，还会让后续解码器持续花屏；只放行真正的 IDR。
+            if (Volatile.Read(ref _videoWaitingForKeyframe) != 0)
+            {
+                if (!frame.Keyframe)
+                {
+                    _videoNoIdrCalls++;
+                    continue;
+                }
+                Volatile.Write(ref _videoWaitingForKeyframe, 0);
+                _videoNoIdrCalls = 0;
+            }
+
             var id = ++_videoFrameId;
             var fragments = VideoPacket.Split(VideoCodec.H264, frame.Keyframe, id,
                 encoder.CodedWidth, encoder.CodedHeight, now, frame.Data);
@@ -605,6 +702,9 @@ public sealed class ScreenPipeline : IDisposable
                 bytes += fragment.Length;
             }
         }
+
+        if (Volatile.Read(ref _videoWaitingForKeyframe) != 0 && _videoNoIdrCalls >= 90)
+            DisableVideo("连续 3 秒未产出可解码 IDR");
 
         SentFrames += frames.Count;
         SentBytes += bytes;
@@ -622,6 +722,10 @@ public sealed class ScreenPipeline : IDisposable
     {
         var encoder = _encoder;
         _encoder = null;
+        // 本次会话不再自动重试同一个可能异常的编码器，避免 JPEG/H.264 来回切换。
+        _videoDecided = true;
+        _videoProbeStarted = 1;
+        _videoWaitingForKeyframe = 1;
         try { encoder?.Dispose(); } catch { }
         _differ.Reset();
         AppLog.Warn("视频编码已回退到 JPEG 脏块：" + reason);
@@ -791,6 +895,17 @@ public sealed class ScreenPipeline : IDisposable
         packet.Blocks.Add(block);
     }
 
+    private async Task SendMediaHeartbeatAsync(CancellationToken ct)
+    {
+        if (Environment.TickCount64 - Volatile.Read(ref _lastJpegPacketSentAt) < 1000) return;
+        if (_session is not { State: SessionState.Active } session) return;
+        var heartbeat = NewPacket(
+            (ushort)Math.Min(ushort.MaxValue, _source.Width),
+            (ushort)Math.Min(ushort.MaxValue, _source.Height));
+        await session.SendMediaAsync(heartbeat, ct).ConfigureAwait(false);
+        Volatile.Write(ref _lastJpegPacketSentAt, Environment.TickCount64);
+    }
+
     private static MediaPacket NewPacket(ushort frameW, ushort frameH) =>
         new()
         {
@@ -845,11 +960,18 @@ public sealed class ScreenPipeline : IDisposable
         _cts = null;
 
         // 先摘掉会话事件再释放编码器：会话可能比管线活得久（重连/换画质）
-        if (_session is not null && _keyframeHandler is not null)
+        if (_session is { } session)
         {
-            try { _session.VideoKeyframeRequested -= _keyframeHandler; } catch { }
+            if (_keyframeHandler is not null)
+                try { session.VideoKeyframeRequested -= _keyframeHandler; } catch { }
+            if (_fullRefreshHandler is not null)
+                try { session.MediaFullRefreshRequested -= _fullRefreshHandler; } catch { }
+            if (_videoFallbackHandler is not null)
+                try { session.VideoFallbackRequested -= _videoFallbackHandler; } catch { }
         }
         _keyframeHandler = null;
+        _fullRefreshHandler = null;
+        _videoFallbackHandler = null;
         _session = null;
 
         try { _encoder?.Dispose(); } catch { }

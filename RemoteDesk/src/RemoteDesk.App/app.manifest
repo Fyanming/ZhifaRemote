@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="1.1.0.0" name="RemoteDesk.app" />
+  <assemblyIdentity version="4.0.0.0" name="ZhifaRemote.app" />
 
   <!-- asInvoker：同一个 exe 身兼控制端与被控端。控制端必须普通权限启动，
        否则每次开软件都弹 UAC，体验无法接受。被控端输入注入需要管理员权限，

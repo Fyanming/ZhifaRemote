@@ -102,6 +102,12 @@ public enum ControlCode : byte
     /// </summary>
     VideoKeyframeRequest = 0x1D,
 
+    /// <summary>请求被控端重发 JPEG 全量画面（v4.0.0，丢包自愈）。</summary>
+    MediaFullRefreshRequest = 0x1E,
+
+    /// <summary>H.264 无法恢复，请求回退 JPEG 全量（v4.0.0）。</summary>
+    VideoFallbackRequest = 0x1F,
+
     SessionBye = 0x20,
 }
 

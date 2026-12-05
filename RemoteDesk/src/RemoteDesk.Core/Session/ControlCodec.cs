@@ -183,6 +183,10 @@ public static class ControlCodec
     /// <summary>请求被控端下一个视频帧编码为关键帧（v1.2.48）。</summary>
     public static byte[] VideoKeyframeRequest() => new[] { (byte)ControlCode.VideoKeyframeRequest };
 
+    public static byte[] MediaFullRefreshRequest() => new[] { (byte)ControlCode.MediaFullRefreshRequest };
+
+    public static byte[] VideoFallbackRequest() => new[] { (byte)ControlCode.VideoFallbackRequest };
+
     /// <summary>
     /// 鼠标按键位掩码：bit0 左 / bit1 右 / bit2 中 / bit3 X1 / bit4 X2。
     /// 控制端每 500ms 报一次"本地真实按着的键"；被控端发现自己按着的比它多，

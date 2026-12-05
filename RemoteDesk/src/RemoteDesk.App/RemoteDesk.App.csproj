@@ -6,7 +6,7 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>false</UseWindowsForms>
     <RootNamespace>RemoteDesk.App</RootNamespace>
-    <AssemblyName>RemoteDesk</AssemblyName>
+    <AssemblyName>ZhifaRemote</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <Platforms>AnyCPU</Platforms>

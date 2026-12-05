@@ -58,6 +58,38 @@ public sealed class DeviceClient
         => _api.PostAsync<RelayTicketResponse>("/api/v1/relay/ticket",
             new { room, role, grantToken }, ct: ct);
 
+    /// <summary>
+    /// 申请中继票据的有限重试。取票是幂等读操作，每次都会由 ApiClient 新建并发送
+    /// HttpRequestMessage，因此连接重置/超时后可以安全重试；业务拒绝（403/429 等）不重试。
+    /// 注意：不能把同样的自动重试套到 refresh 上，旧刷新令牌重放会触发全设备登出。
+    /// </summary>
+    public async Task<RelayTicketResponse> IssueTicketWithRetryAsync(
+        string room, string role, string? grantToken = null,
+        int maxAttempts = 3, Func<int, TimeSpan>? delay = null, CancellationToken ct = default)
+    {
+        maxAttempts = Math.Clamp(maxAttempts, 1, 6);
+        Exception? last = null;
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            var refreshVersionBefore = _api.RefreshAttemptVersion;
+            try
+            {
+                return await IssueTicketAsync(room, role, grantToken, ct).ConfigureAwait(false);
+            }
+            catch (ApiException ex) when (ex.Code == "network_error" && attempt < maxAttempts)
+            {
+                // 本轮可能已经历一次 refresh，且响应丢在网络上。此时不能再次请求，
+                // 否则旧 refresh 重放可能触发服务端 revokeAll。让用户重新连接/登录，
+                // 或等下一次显式操作使用当前已落盘的新令牌。
+                if (_api.RefreshAttemptVersion != refreshVersionBefore) throw;
+                last = ex;
+                var wait = delay?.Invoke(attempt) ?? TimeSpan.FromMilliseconds(500 * attempt);
+                await Task.Delay(wait, ct).ConfigureAwait(false);
+            }
+        }
+        throw last!;
+    }
+
     /// <summary>打洞信令票据（P2P 优先时调用；服务端未启用会返回 404/501，调用方回落实继）。
     /// deviceId 必须传：打洞服务器要求 token.sub === 信令 register 上报的 deviceId。</summary>
     public Task<PunchTicketResponse> IssuePunchTicketAsync(

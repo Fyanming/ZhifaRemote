@@ -46,6 +46,11 @@ public sealed class MediaPacket
     public ushort FrameWidth { get; set; }
     public ushort FrameHeight { get; set; }
 
+    /// <summary>同一轮画面发送的包组编号；0 表示旧端未携带。仅用于丢包后的全量自愈。</summary>
+    public uint GroupId { get; set; }
+    public ushort GroupIndex { get; set; }
+    public ushort GroupCount { get; set; }
+
     /// <summary>
     /// 单个 MediaPacket 编码后的明文上限。
     /// 真正的瓶颈不在中继（中继单帧 256 KiB），而在 FrameCodec 帧头：
@@ -64,6 +69,8 @@ public sealed class MediaPacket
             foreach (var b in Blocks) size += 13 + b.Jpeg.Length;
             // 末尾追加画面尺寸（4 字节）。仅当尺寸非 0 时才写，兼容老端。
             if (FrameWidth > 0 || FrameHeight > 0) size += 4;
+            // v4.0.0：groupId(4) + index(2) + count(2)，旧端忽略尾部字节。
+            if (GroupCount > 0) size += 8;
             return size;
         }
     }
@@ -94,6 +101,13 @@ public sealed class MediaPacket
         {
             BinaryPrimitives.WriteUInt16LittleEndian(span[offset..], FrameWidth);
             BinaryPrimitives.WriteUInt16LittleEndian(span[(offset + 2)..], FrameHeight);
+            offset += 4;
+        }
+        if (GroupCount > 0)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(span[offset..], GroupId);
+            BinaryPrimitives.WriteUInt16LittleEndian(span[(offset + 4)..], GroupIndex);
+            BinaryPrimitives.WriteUInt16LittleEndian(span[(offset + 6)..], GroupCount);
         }
         return buf;
     }
@@ -131,11 +145,22 @@ public sealed class MediaPacket
         offset += 4;
 
         // 末尾的画面尺寸是后加的、可选：存在就解析，缺失回退为 0（老端发的包）。
-        // 必须放在 timestamp 之后用「剩余长度」判断，才能同时兼容两个方向。
-        if (data.Length >= offset + 4)
+        // 用精确剩余长度区分「4 字节尺寸」和「12 字节尺寸+包组」，避免把未来扩展误读。
+        var remaining = data.Length - offset;
+        if (remaining is 4 or 12)
         {
             result.FrameWidth = BinaryPrimitives.ReadUInt16LittleEndian(data[offset..]);
             result.FrameHeight = BinaryPrimitives.ReadUInt16LittleEndian(data[(offset + 2)..]);
+            offset += 4;
+        }
+
+        // 包组信息同样可选；长度必须恰好够 8 字节，避免把未来追加的字段误读成包组。
+        if (data.Length == offset + 8)
+        {
+            result.GroupId = BinaryPrimitives.ReadUInt32LittleEndian(data[offset..]);
+            result.GroupIndex = BinaryPrimitives.ReadUInt16LittleEndian(data[(offset + 4)..]);
+            result.GroupCount = BinaryPrimitives.ReadUInt16LittleEndian(data[(offset + 6)..]);
+            if (result.GroupIndex >= result.GroupCount) return false;
         }
 
         packet = result;

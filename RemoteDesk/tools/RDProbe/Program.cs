@@ -24,13 +24,15 @@ namespace RDProbe;
 ///   RDProbe.exe full [local] [remote]      连接 + 测媒体 + 端口映射回环测试
 ///   RDProbe.exe cursor [--relay] [n]       光标跟随 + 单向延迟统计
 ///   RDProbe.exe capture                    本机采集源自检（需交互会话）
-/// 环境变量 RD_USER/RD_PASS 可覆盖测试账号（默认 laofei/fym123456）。
+/// 环境变量 RD_USER/RD_PASS 提供测试账号；不要把真实口令写进源码。
 /// 被控端名字用 RD_HOST_NAME 匹配（默认 DESKTOP-N24G7E3）。
 /// </summary>
 internal static class Program
 {
-    private static string User => Environment.GetEnvironmentVariable("RD_USER") ?? "laofei";
-    private static string Pass => Environment.GetEnvironmentVariable("RD_PASS") ?? "fym123456";
+    private static string User => Environment.GetEnvironmentVariable("RD_USER")
+        ?? throw new InvalidOperationException("请先设置环境变量 RD_USER / RD_PASS");
+    private static string Pass => Environment.GetEnvironmentVariable("RD_PASS")
+        ?? throw new InvalidOperationException("请先设置环境变量 RD_USER / RD_PASS");
     private static string HostName => Environment.GetEnvironmentVariable("RD_HOST_NAME") ?? "DESKTOP-N24G7E3";
 
     [STAThread]

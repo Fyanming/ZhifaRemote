@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     private PresenceService? _presence;
     private SessionCoordinator? _hostCoordinator;
     private SessionWindow? _activeSession;
+    private Task _lastSessionCleanup = Task.CompletedTask;
     private CancellationTokenSource? _hostCts;
     private TrayService? _tray;
     private bool _reallyExit;
@@ -133,7 +134,7 @@ public partial class MainWindow : Window
         }
 
         Host.NavigateTo(_shell, forward: true);
-        Title = "RemoteDesk";
+        Title = "纸伐远程";
         StartHostLoop();
         UpdateTrayTip();
     }
@@ -227,7 +228,7 @@ public partial class MainWindow : Window
                 // 有人连进来：这是唯一值得打断用户的时刻
                 Dispatcher.Invoke(() =>
                 {
-                    _tray?.Notify("RemoteDesk", "有设备正在连接本机");
+                    _tray?.Notify("纸伐远程", "有设备正在连接本机");
                     UpdateTrayTip();
                 });
             },
@@ -282,6 +283,17 @@ public partial class MainWindow : Window
         if (Host.Content != _shell) ShowShell();
         _shell?.ShowStatus("正在连接 " + target.HostName + "…");
 
+        // 上一个会话窗口可能刚关闭：等它的中继、UDP 打洞和采集管线彻底释放，
+        // 否则新连接可能被服务端以“房间仍被占用/旧 guest 未离开”拒绝。
+        var previousCleanup = _activeSession?.CleanupTask ?? _lastSessionCleanup;
+        if (!previousCleanup.IsCompleted)
+        {
+            try { await previousCleanup.WaitAsync(TimeSpan.FromSeconds(8)).ConfigureAwait(true); }
+            catch (Exception ex) { AppLog.Warn("等待旧会话清理超时，继续新连接", ex); }
+        }
+        _activeSession = null;
+        _lastSessionCleanup = Task.CompletedTask;
+
         var coordinator = new SessionCoordinator(AppServices.Trust);
 
         try
@@ -291,7 +303,10 @@ public partial class MainWindow : Window
             var win = new SessionWindow(coordinator, target, viewOnly) { Owner = this };
             win.Closed += (_, _) =>
             {
-                if (ReferenceEquals(_activeSession, win)) _activeSession = null;
+                // 不能在这里立刻清空 _activeSession：Closed 后的异步资源释放可能还没结束。
+                // 先记住窗口，StartGuestSessionAsync 会等待 CleanupTask。
+                _lastSessionCleanup = win.CleanupTask;
+                if (ReferenceEquals(_activeSession, win)) _activeSession = win;
             };
 
             _activeSession = win;
@@ -376,7 +391,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            _tray = new TrayService("RemoteDesk — 正在启动");
+            _tray = new TrayService("纸伐远程 — 正在启动");
             _tray.OpenRequested += () => Dispatcher.Invoke(RestoreFromTray);
             _tray.SettingsRequested += () => Dispatcher.Invoke(() =>
             {
@@ -413,7 +428,7 @@ public partial class MainWindow : Window
     private void UpdateTrayTip()
     {
         var name = Settings.Current.DeviceName;
-        _tray?.UpdateTip($"RemoteDesk — {name}");
+        _tray?.UpdateTip($"纸伐远程 — {name}");
     }
 
     private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
@@ -425,7 +440,7 @@ public partial class MainWindow : Window
             // 被控端常驻才有意义：关窗只是收进托盘，不是退出
             e.Cancel = true;
             HideToTray();
-            _tray?.Notify("RemoteDesk 仍在运行", "关闭窗口后仍可被其他设备连接。右键托盘图标可退出。");
+            _tray?.Notify("纸伐远程仍在运行", "关闭窗口后仍可被其他设备连接。右键托盘图标可退出。");
             return;
         }
 

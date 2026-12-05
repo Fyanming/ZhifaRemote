@@ -1,11 +1,17 @@
 #!/usr/bin/env python
-"""Tiny SSH runner for RemoteDesk servers.
+"""通过 SSH 执行远程运维命令。
 
-Usage:
+用法：
+  export RD_SSH_RELAY_PASSWORD / RD_SSH_PUNCH_PASSWORD
   python rdssh.py <relay|punch> "<cmd shell command>"
   python rdssh.py <relay|punch> --ps "<powershell script>"
+
+主机、端口、用户名从环境变量读取，不要把真实口令写入仓库：
+  RD_SSH_RELAY_HOST / RD_SSH_RELAY_PORT / RD_SSH_RELAY_USER
+  RD_SSH_PUNCH_HOST / RD_SSH_PUNCH_PORT / RD_SSH_PUNCH_USER
 """
 import base64
+import os
 import sys
 import paramiko
 
@@ -15,10 +21,20 @@ try:
 except Exception:
     pass
 
-HOSTS = {
-    "relay": dict(hostname="114.55.178.114", port=22266, username="root", password="luoboya666"),
-    "punch": dict(hostname="47.114.87.165", port=22, username="admin", password="Fym123456"),
-}
+
+def host_config(key):
+    prefix = f"RD_SSH_{key.upper()}_"
+    host = os.environ.get(prefix + "HOST")
+    user = os.environ.get(prefix + "USER")
+    password = os.environ.get(prefix + "PASSWORD")
+    if not host or not user or not password:
+        raise SystemExit(f"请设置 {prefix}HOST、{prefix}USER、{prefix}PASSWORD")
+    return dict(
+        hostname=host,
+        port=int(os.environ.get(prefix + "PORT", "22")),
+        username=user,
+        password=password,
+    )
 
 
 def main():
@@ -37,10 +53,9 @@ def main():
         cmd = f'powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {enc}'
     else:
         cmd = sys.argv[2]
-    cfg = HOSTS[key]
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    client.connect(timeout=15, banner_timeout=15, auth_timeout=15, **cfg)
+    client.connect(timeout=15, banner_timeout=15, auth_timeout=15, **host_config(key))
     stdin, stdout, stderr = client.exec_command(cmd, timeout=180)
     out = stdout.read().decode("utf-8", "replace")
     err = stderr.read().decode("utf-8", "replace")

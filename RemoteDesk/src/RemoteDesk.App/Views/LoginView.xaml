@@ -51,7 +51,7 @@
                                     Foreground="{DynamicResource TextOnAccent}"
                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
-                        <TextBlock Text="远程桌面" Margin="10,0,0,0" VerticalAlignment="Center"
+                        <TextBlock Text="纸伐远程" Margin="10,0,0,0" VerticalAlignment="Center"
                                    FontSize="{StaticResource FontBody}" FontWeight="Bold"
                                    Foreground="{DynamicResource TextPrimary}" />
                     </StackPanel>

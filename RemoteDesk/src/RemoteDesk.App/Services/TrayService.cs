@@ -43,7 +43,7 @@ public sealed class TrayService : IDisposable
     public event Action? QuitRequested;
 
     /// <summary>托盘提示里是否显示「本机可被连接」。</summary>
-    private string _tip = "RemoteDesk";
+    private string _tip = "纸伐远程";
 
     public TrayService(string tooltip, IntPtr? icon = null)
     {

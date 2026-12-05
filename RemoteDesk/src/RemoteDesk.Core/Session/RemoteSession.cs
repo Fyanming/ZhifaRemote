@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Threading.Channels;
 using RemoteDesk.Core.Crypto;
+using RemoteDesk.Core.Media;
 using RemoteDesk.Core.Protocol;
 using RemoteDesk.Core.Relay;
 
@@ -137,6 +138,15 @@ public sealed class RemoteSession : IAsyncDisposable
     /// <summary>收到控制端的关键帧请求（被控端订阅，下一帧强制 IDR）。</summary>
     public event Action? VideoKeyframeRequested;
 
+    /// <summary>本端检测到 JPEG 包组缺包（控制端使用）。</summary>
+    public event Action? MediaGapDetected;
+
+    /// <summary>收到对端的全量刷新请求（被控端使用）。</summary>
+    public event Action? MediaFullRefreshRequested;
+
+    /// <summary>视频持续无法解码：控制端请求被控端关闭 H.264，回退 JPEG 全量。</summary>
+    public event Action? VideoFallbackRequested;
+
     /// <summary>视频通道诊断计数。</summary>
     public long VideoFramesReceived => _videoAssembler.CompletedFrames;
     public long VideoFramesDropped => _videoAssembler.DroppedFrames;
@@ -206,6 +216,9 @@ public sealed class RemoteSession : IAsyncDisposable
 
     /// <summary>视频分片重组器（单线程接收泵使用，见 <see cref="HandleFrame"/>）。</summary>
     private readonly VideoFrameAssembler _videoAssembler = new();
+    private readonly MediaFrameAssembler _mediaAssembler = new();
+    private Task? _mediaWatchdog;
+    private CancellationTokenSource? _mediaWatchdogCts;
 
     public RemoteSession(RelayClient relay, SessionOptions options)
     {
@@ -261,6 +274,8 @@ public sealed class RemoteSession : IAsyncDisposable
         _relay.BinaryReceived += OnBinary;
         _relay.PeerLeft += OnPeerLeft;
         _pump = Task.Run(PumpAsync);
+        _mediaWatchdogCts = new CancellationTokenSource();
+        _mediaWatchdog = Task.Run(() => MediaWatchdogAsync(_mediaWatchdogCts.Token));
         // 订阅之前到达的帧（建连瞬间的对端 hello 就属于这一类）在这里补发
         _relay.FlushPendingBinary();
     }
@@ -584,7 +599,10 @@ public sealed class RemoteSession : IAsyncDisposable
 
             case FrameType.Media:
                 if (MediaPacket.TryDecode(frame.Payload, out var packet) && packet is not null)
+                {
+                    if (_mediaAssembler.Add(packet)) MediaGapDetected?.Invoke();
                     MediaReceived?.Invoke(packet);
+                }
                 break;
 
             case FrameType.Video:
@@ -648,6 +666,12 @@ public sealed class RemoteSession : IAsyncDisposable
                     case ControlCode.VideoKeyframeRequest:
                         // 控制端丢帧/解码失败后请求 IDR（v1.2.48）
                         VideoKeyframeRequested?.Invoke();
+                        break;
+                    case ControlCode.MediaFullRefreshRequest:
+                        MediaFullRefreshRequested?.Invoke();
+                        break;
+                    case ControlCode.VideoFallbackRequest:
+                        VideoFallbackRequested?.Invoke();
                         break;
                     case ControlCode.LatencyProbe:
                         if (ControlCodec.TryDecodeLatencyProbe(frame.Payload, out var pong, out var probeToken))
@@ -905,6 +929,27 @@ public sealed class RemoteSession : IAsyncDisposable
     public Task RequestVideoKeyframeAsync(CancellationToken ct = default)
         => SendControlAsync(ControlCodec.VideoKeyframeRequest(), ct);
 
+    /// <summary>请求被控端重发一次 JPEG 全量画面（丢包/路由切换后调用）。</summary>
+    public Task RequestMediaFullRefreshAsync(CancellationToken ct = default)
+        => SendControlAsync(ControlCodec.MediaFullRefreshRequest(), ct);
+
+    /// <summary>H.264 连续恢复失败时请求被控端回退 JPEG，避免一直黑块。</summary>
+    public Task RequestVideoFallbackAsync(CancellationToken ct = default)
+        => SendControlAsync(ControlCodec.VideoFallbackRequest(), ct);
+
+    private async Task MediaWatchdogAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                if (_mediaAssembler.Sweep()) MediaGapDetected?.Invoke();
+            }
+        }
+        catch (OperationCanceledException) { /* 会话释放 */ }
+    }
+
     /// <summary>发终端通道数据。<paramref name="streamId"/> 用于同一条会话上的多个 shell。</summary>
     public Task SendTerminalAsync(ushort streamId, byte[] payload, CancellationToken ct = default)
         => _relay.SendAsync(FrameCodec.Build(FrameType.Terminal, _sessionId, NextSeq(), streamId, payload, _crypto), ct);
@@ -932,11 +977,19 @@ public sealed class RemoteSession : IAsyncDisposable
     {
         try
         {
-            if (State == SessionState.Active) await SendControlAsync(ControlCodec.Bye(reason), ct).ConfigureAwait(false);
+            if (State == SessionState.Active)
+            {
+                // 断线/对端无响应时 SendAsync 可能一直等待。关闭通知只是礼貌性消息，
+                // 不能让它拖住整个资源释放流程，否则用户马上重连会撞上旧房间。
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(2));
+                await SendControlAsync(ControlCodec.Bye(reason), timeout.Token).ConfigureAwait(false);
+            }
         }
-        catch (Exception ex) when (ex is InvalidOperationException or System.Net.WebSockets.WebSocketException)
+        catch (Exception ex) when (ex is InvalidOperationException or System.Net.WebSockets.WebSocketException
+                                   or OperationCanceledException or TimeoutException or IOException)
         {
-            // 对端可能已经断了，忽略
+            // 对端可能已经断了，忽略；下面的状态与接收泵必须继续关闭。
         }
         SetState(SessionState.Closed);
         _inbound.Writer.TryComplete();
@@ -953,6 +1006,7 @@ public sealed class RemoteSession : IAsyncDisposable
         // 先取消生命周期：若会话还没等到对端就被拆掉，StartAsync 里
         // 悬挂的 WaitHelloAsync / WaitPhaseAsync 会立刻醒来并按正常取消收尾。
         _lifetime.Cancel();
+        _mediaWatchdogCts?.Cancel();
         _relay.BinaryReceived -= OnBinary;
         _relay.PeerLeft -= OnPeerLeft;
         if (_udp is not null) _udp.FrameReceived -= OnUdpFrame;
@@ -961,6 +1015,13 @@ public sealed class RemoteSession : IAsyncDisposable
         {
             try { await _pump.ConfigureAwait(false); } catch { /* ignore */ }
         }
+        if (_mediaWatchdog is not null)
+        {
+            try { await _mediaWatchdog.ConfigureAwait(false); } catch { /* ignore */ }
+        }
+        _mediaWatchdogCts?.Dispose();
+        _mediaWatchdogCts = null;
+        _mediaAssembler.Reset();
         _crypto?.Dispose();
         _ephemeral.Dispose();
         _lifetime.Dispose();

@@ -49,6 +49,8 @@ public partial class SessionWindow : Window
     private int _remoteWidth;
     private int _remoteHeight;
     private bool _closed;
+    /// <summary>主窗口在允许下一次连接前等待它，防止旧中继/打洞资源未释放就重连。</summary>
+    public Task CleanupTask { get; private set; } = Task.CompletedTask;
 
     // ---- 视频解码（v1.2.48）----
     //
@@ -70,6 +72,17 @@ public partial class SessionWindow : Window
     private int _videoDecodeHeight;
     private bool _videoActive;
     private long _lastVideoKeyframeRequestAt;
+    private long _lastMediaRefreshRequestAt;
+    private int _videoDecodeFailures;
+    private long _lastVideoDecodeOkAt;
+    private long _lastMediaAppliedAt;
+    private long _lastMediaPacketAt;
+    private long _lastVideoPacketAt;
+    private long _lastPictureNudgeAt;
+    private long _sessionConnectedAt = Environment.TickCount64;
+    private long _firstVideoFailureAt;
+    private int _videoFallbackRequested;
+    private long _lastVideoFallbackRequestAt;
     private long _videoFramesSeen;
     private long _videoFramesDecoded;
 
@@ -117,7 +130,7 @@ public partial class SessionWindow : Window
         _stats = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(500) };
         _stats.Tick += (_, _) => TickStats();
 
-        Title = target.HostName + " — 远程桌面";
+        Title = target.HostName + " — 纸伐远程";
 
         Loaded += OnLoaded;
         Closed += OnClosed;
@@ -200,6 +213,7 @@ public partial class SessionWindow : Window
         }
 
         _session.MediaReceived += OnMedia;
+        _session.MediaGapDetected += OnMediaGap;
 
         // 视频通道（v1.2.48）：被控端探测到可用 H.264 编码器时会发整帧视频，
         // 与 JPEG 脏块共用同一个 WriteableBitmap 画布，用户无感知地切换。
@@ -358,6 +372,8 @@ public partial class SessionWindow : Window
 
     private void OnMedia(MediaPacket packet)
     {
+        Interlocked.Exchange(ref _lastMediaPacketAt, Environment.TickCount64);
+        if (packet.Blocks.Count == 0) return; // 仅存活心跳，不进入解码队列、不计画面帧
         Interlocked.Increment(ref _framesSinceTick);
 
         // v1.2.47：JPEG 解码从 UI 线程挪到后台串行队列。
@@ -441,7 +457,19 @@ public partial class SessionWindow : Window
     /// </summary>
     private void ApplyDecoded(MediaPacket packet, List<DecodedBlock> decoded)
     {
-        if (packet.Blocks.Count == 0) return;
+        // 空包已在 OnMedia 入口过滤；这里只处理真正的 JPEG 图像块。
+        Interlocked.Exchange(ref _lastMediaAppliedAt, Environment.TickCount64);
+
+        // 收到 JPEG 说明被控端已响应回退/全量请求。切回 JPEG 统计，
+        // 并清除 H.264 失败状态，下一次切换编码器时重新给 IDR 机会。
+        if (_videoActive)
+        {
+            _videoActive = false;
+            UpdateRouteText();
+        }
+        Interlocked.Exchange(ref _videoDecodeFailures, 0);
+        Interlocked.Exchange(ref _firstVideoFailureAt, 0);
+        Interlocked.Exchange(ref _videoFallbackRequested, 0);
 
         // 逻辑尺寸以包里携带的「完整画面尺寸」为准：首帧全量会被拆成多个包，
         // 早期版本用当前包脏块的 maxRight/maxBottom 推画布，后到的包撑大画布时
@@ -521,6 +549,7 @@ public partial class SessionWindow : Window
 
     private void OnVideo(VideoFrame frame)
     {
+        Interlocked.Exchange(ref _lastVideoPacketAt, Environment.TickCount64);
         Interlocked.Increment(ref _videoFramesSeen);
         Interlocked.Increment(ref _framesSinceTick);
         Interlocked.Add(ref _bytesSinceTick, frame.Data.Length);
@@ -536,7 +565,52 @@ public partial class SessionWindow : Window
     private void OnVideoGap()
     {
         // UDP 丢片导致整帧不完整：H.264 的参考链已断，必须尽快给一个 IDR
-        RequestVideoKeyframe("丢帧");
+        Interlocked.Increment(ref _videoDecodeFailures);
+        RequestVideoRecovery("丢帧", forceKeyframe: true);
+    }
+
+    private void OnMediaGap()
+    {
+        var now = Environment.TickCount64;
+        if (now - Interlocked.Read(ref _lastMediaRefreshRequestAt) < 800) return;
+        Interlocked.Exchange(ref _lastMediaRefreshRequestAt, now);
+        var session = _session;
+        if (session is null || _closed) return;
+        AppLog.Info("检测到 JPEG 媒体包缺失，请求全量画面刷新");
+        _ = session.RequestMediaFullRefreshAsync();
+    }
+
+    /// <summary>
+    /// H.264 参考链损坏后，IDR 请求仍无法恢复时回退 JPEG。
+    /// 不能无限等关键帧：某些驱动会持续吐出“标记为关键帧但无法解码”的包。
+    /// </summary>
+    private void RequestVideoRecovery(string why, bool forceKeyframe = false)
+    {
+        var session = _session;
+        if (session is null || _closed) return;
+        var now = Environment.TickCount64;
+        var first = Interlocked.Read(ref _firstVideoFailureAt);
+        if (first == 0)
+        {
+            first = now;
+            Interlocked.Exchange(ref _firstVideoFailureAt, now);
+        }
+
+        if (now - first >= 4000)
+        {
+            // 限频重复请求：控制帧也可能丢失，不能只发一次就永远等待。
+            if (Interlocked.CompareExchange(ref _videoFallbackRequested, 1, 0) == 0 ||
+                now - Interlocked.Read(ref _lastVideoFallbackRequestAt) >= 3000)
+            {
+                Interlocked.Exchange(ref _lastVideoFallbackRequestAt, now);
+                AppLog.Warn("H.264 持续无法恢复，请求被控端回退 JPEG 全量：" + why);
+                _ = session.RequestVideoFallbackAsync();
+            }
+            return;
+        }
+
+        if (forceKeyframe || Volatile.Read(ref _videoDecodeFailures) >= 3)
+            RequestVideoKeyframe(why);
     }
 
     private void StartVideoDecodeLoop()
@@ -586,11 +660,16 @@ public partial class SessionWindow : Window
                 if (!ok)
                 {
                     // 首帧只有 SPS/PPS 时返回 false 是正常的（交接文档 #29）；
-                    // 但如果是关键帧还解不出来，说明参考链断了，直接要新的 IDR。
-                    if (frame.Keyframe) RequestVideoKeyframe("关键帧解码失败");
+                    // 连续失败或关键帧失败才请求恢复，避免对每个参数集都发 IDR。
+                    var failures = Interlocked.Increment(ref _videoDecodeFailures);
+                    if (frame.Keyframe || failures >= 3)
+                        RequestVideoRecovery("解码失败", forceKeyframe: frame.Keyframe);
                     continue;
                 }
 
+                Interlocked.Exchange(ref _videoDecodeFailures, 0);
+                Interlocked.Exchange(ref _firstVideoFailureAt, 0);
+                Interlocked.Exchange(ref _lastVideoDecodeOkAt, Environment.TickCount64);
                 Interlocked.Increment(ref _videoFramesDecoded);
 
                 // 绝不能用 rgb.GetBytes()：该路径会踩坏原生缓冲，实测 0xc0000005 崩溃。
@@ -610,7 +689,8 @@ public partial class SessionWindow : Window
             catch (Exception ex)
             {
                 AppLog.Debug("视频解码异常：" + ex.Message);
-                RequestVideoKeyframe("异常");
+                Interlocked.Increment(ref _videoDecodeFailures);
+                RequestVideoRecovery("解码异常", forceKeyframe: true);
             }
         }
     }
@@ -707,12 +787,45 @@ public partial class SessionWindow : Window
         ApplyStatsVisibility();
 
         SendLatencyPing();
+        CheckPictureRecovery();
 
         if (!_statsVisible) return;
 
         FpsText.Text = $"{_fps:0} fps";
         BandwidthText.Text = $"{kbps:0} KB/s";
         UpdateLatencyText();
+    }
+
+    /// <summary>
+    /// 连接仍在但画面停滞时的兜底自愈。不依赖“刚好收到下一个包”，
+    /// 因此最后一个分片丢失、编码器不再出帧时也能恢复。
+    /// </summary>
+    private void CheckPictureRecovery()
+    {
+        if (_closed || _session is not { State: RemoteDesk.Core.Session.SessionState.Active }) return;
+        var now = Environment.TickCount64;
+        var lastVideo = Interlocked.Read(ref _lastVideoDecodeOkAt);
+        var lastAny = Math.Max(lastVideo, _lastMediaAppliedAt);
+        if (lastAny == 0)
+        {
+            // 首帧尚未到达：前 2.5 秒属于正常编码/握手时间，不重复发请求。
+            if (now - _sessionConnectedAt < 2500) return;
+        }
+        else if (now - lastAny < 2500)
+        {
+            return;
+        }
+        else if (now - Interlocked.Read(ref _lastVideoPacketAt) < 2500 ||
+                 now - Interlocked.Read(ref _lastMediaPacketAt) < 2500)
+        {
+            // 静止画面没有新帧是正常的；发送端仍在发心跳/重复包时不能误判为丢失。
+            return;
+        }
+
+        if (now - Interlocked.Read(ref _lastPictureNudgeAt) < 1500) return;
+        Interlocked.Exchange(ref _lastPictureNudgeAt, now);
+        if (_videoActive) RequestVideoRecovery("画面停滞", forceKeyframe: true);
+        else OnMediaGap();
     }
 
     /// <summary>性能面板该不该显示，只由两个事实决定：用户开过开关、当前停在画面上。</summary>
@@ -2030,6 +2143,7 @@ public partial class SessionWindow : Window
         if (_session is not null)
         {
             _session.MediaReceived -= OnMedia;
+            _session.MediaGapDetected -= OnMediaGap;
             _session.VideoReceived -= OnVideo;
             _session.VideoGapDetected -= OnVideoGap;
             _session.TerminalReceived -= OnControlStreamReceived;
@@ -2045,7 +2159,8 @@ public partial class SessionWindow : Window
         try { _videoRgb?.Dispose(); } catch { }
         _videoRgb = null;
 
-        await CloseSessionAsync(CloseReason.UserClosed);
+        CleanupTask = CloseSessionAsync(CloseReason.UserClosed);
+        await CleanupTask;
     }
 }
 

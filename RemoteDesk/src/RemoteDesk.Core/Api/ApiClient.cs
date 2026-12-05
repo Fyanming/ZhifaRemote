@@ -23,6 +23,13 @@ public sealed class ApiClient : IDisposable
 
     private readonly HttpClient _http;
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
+    private long _refreshAttemptVersion;
+
+    /// <summary>
+    /// 每次实际尝试刷新都会 +1。调用方可据此判断：一次网络失败是否发生在 refresh 之后。
+    /// 若已经尝试过 refresh，即使响应丢失也不能安全地重放旧 refresh token。
+    /// </summary>
+    public long RefreshAttemptVersion => Interlocked.Read(ref _refreshAttemptVersion);
 
     public string BaseUrl { get; private set; }
     public TokenStore Tokens { get; }
@@ -101,7 +108,14 @@ public sealed class ApiClient : IDisposable
 
         // 401：可能是 access 过期（正常），也可能是 refresh 已被吊销（必须重新登录）
         var refreshed = await TryRefreshAsync(tokenUsed, ct).ConfigureAwait(false);
-        if (!refreshed) throw new ApiException(401, "unauthorized", "登录状态已失效，请重新登录");
+        if (!refreshed)
+        {
+            // 网络失败时不能武断地提示“登录失效”，更不能清除令牌；
+            // 否则用户会以为账号掉了，而实际只是重连瞬间网络不可用。
+            if (Tokens.RefreshExpired || string.IsNullOrEmpty(Tokens.RefreshToken))
+                throw new ApiException(401, "unauthorized", "登录状态已失效，请重新登录");
+            throw ApiException.Network("登录状态续期失败：网络连接中断，请稍后重试");
+        }
 
         var second = await ExecuteAsync(method, path, body, auth, Tokens.AccessToken, extraHeaders, ct).ConfigureAwait(false);
         return Handle(second);
@@ -174,6 +188,7 @@ public sealed class ApiClient : IDisposable
             if (Tokens.AccessToken != tokenUsed && !Tokens.AccessExpiring) return true;
 
             var body = new { refreshToken = Tokens.RefreshToken };
+            Interlocked.Increment(ref _refreshAttemptVersion);
             var response = await ExecuteAsync(HttpMethod.Post, "/api/v1/auth/refresh", body, false, "",
                 null, ct).ConfigureAwait(false);
 
@@ -196,7 +211,8 @@ public sealed class ApiClient : IDisposable
         }
         catch (ApiException)
         {
-            // 网络问题不清理登录态：下次有网还能继续用
+            // 网络问题不清理登录态：下次有网还能继续用。
+            // 这里也不能自动重试 refresh：服务端轮换令牌后，旧 refresh 重放会触发全设备登出。
             return false;
         }
         finally

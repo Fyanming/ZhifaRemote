@@ -32,9 +32,9 @@ public partial class App : Application
             // 带上版本号：升级时最容易踩的坑就是「旧进程还在托盘里，双击新 exe 被这里挡住」，
             // 用户以为已经换了版本，实际跑的还是旧代码，问题自然「修了也没用」。
             MessageBox.Show(
-                $"RemoteDesk 已经在运行，本次启动的版本是 {AppInfo.Version}。\n\n" +
+                $"纸伐远程已经在运行，本次启动的版本是 {AppInfo.Version}。\n\n" +
                 "如果要换成新版本，请先从任务栏托盘右键退出旧版本，再双击新的 exe。",
-                "RemoteDesk", MessageBoxButton.OK, MessageBoxImage.Information);
+                "纸伐远程", MessageBoxButton.OK, MessageBoxImage.Information);
             Shutdown();
             return;
         }
@@ -95,9 +95,9 @@ public partial class App : Application
         {
             AppLog.Error("启动失败", ex);
             MessageBox.Show(
-                "RemoteDesk 启动失败：\n\n" + ex.Message +
+                "纸伐远程启动失败：\n\n" + ex.Message +
                 "\n\n日志目录：\n" + AppLog.Directory_,
-                "RemoteDesk", MessageBoxButton.OK, MessageBoxImage.Error);
+                "纸伐远程", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }
     }
@@ -128,7 +128,7 @@ public partial class App : Application
         MessageBox.Show(
             "出现了一个未预期的错误：\n\n" + ex.Message +
             "\n\n程序会继续运行。如果反复出现，请把日志发给我们：\n" + AppLog.Directory_,
-            "RemoteDesk", MessageBoxButton.OK, MessageBoxImage.Warning);
+            "纸伐远程", MessageBoxButton.OK, MessageBoxImage.Warning);
         e.Handled = true;
     }
 

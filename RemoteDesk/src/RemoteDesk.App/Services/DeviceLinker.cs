@@ -98,11 +98,11 @@ public sealed class DeviceLinker
 
     /// <summary>本机作为被控端时，为来访者签一张 host 票。</summary>
     public Task<RelayTicketResponse> TicketAsHostAsync(CancellationToken ct = default)
-        => _devices.IssueTicketAsync("d-" + AppServices.Identity.DeviceId, "host", null, ct);
+        => _devices.IssueTicketWithRetryAsync("d-" + AppServices.Identity.DeviceId, "host", null, ct: ct);
 
     /// <summary>本机作为控制端时，为连接目标签一张 guest 票。</summary>
     public Task<RelayTicketResponse> TicketAsGuestAsync(ConnectTarget target, CancellationToken ct = default)
-        => _devices.IssueTicketAsync("d-" + target.HostDeviceId, "guest", target.GrantToken, ct);
+        => _devices.IssueTicketWithRetryAsync("d-" + target.HostDeviceId, "guest", target.GrantToken, ct: ct);
 
     /// <summary>同账号被控端校验来访者公钥：必须在本账号设备列表里。</summary>
     public async Task<Func<byte[], bool>> BuildTrustedKeyPredicateAsync(CancellationToken ct = default)

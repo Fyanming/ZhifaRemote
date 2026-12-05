@@ -145,9 +145,11 @@ public sealed class SessionCoordinator : IAsyncDisposable
                     await _relay.ConnectAsync(ct).ConfigureAwait(false);
                     break;
                 }
-                catch (ApiException ex) when (ex.Code == "relay_rejected" && attempt < 4 && !ct.IsCancellationRequested)
+                catch (ApiException ex) when (attempt < 4 && !ct.IsCancellationRequested
+                    && ex.Code is "relay_rejected" or "network_error")
                 {
-                    AppLog.Info($"中继拒绝建连（第 {attempt} 次），1.2 秒后重试：对方可能正在重新就绪");
+                    AppLog.Info($"中继暂时不可用（{ex.Code}，第 {attempt} 次），"
+                                + $"{1200 * attempt / 1000.0:0.#} 秒后重新取票重试");
                     await _relay.DisposeAsync().ConfigureAwait(false);
                     _relay = null;
                     await Task.Delay(TimeSpan.FromMilliseconds(1200 * attempt), ct).ConfigureAwait(false);
@@ -273,6 +275,9 @@ public sealed class SessionCoordinator : IAsyncDisposable
                 });
 
                 session.Attach();
+                // 与 guest 一样登记当前会话：外部停止 HostLoop/退出登录时，
+                // CleanupAsync 必须能释放正在握手或活动的 host session。
+                _session = session;
                 HookDiagnostics(session, "host");
                 onSessionCreated(session);
 
@@ -522,6 +527,10 @@ public sealed class SessionCoordinator : IAsyncDisposable
             }
             catch (OperationCanceledException)
             {
+                // 取消可能发生在握手/等待期间，必须释放本轮 relay/session/punch。
+                // 旧代码直接 return，旧 WebSocket 会留在服务端直到心跳超时，
+                // 用户马上重新开启“允许被观看”或再次连接时就会撞旧房间。
+                try { await CleanupAsync().ConfigureAwait(false); } catch { }
                 return;
             }
             catch (Exception ex)
@@ -646,20 +655,39 @@ public sealed class SessionCoordinator : IAsyncDisposable
         });
     }
 
+    private readonly SemaphoreSlim _cleanupGate = new(1, 1);
+
     private async Task CleanupAsync()
     {
-        Interlocked.Increment(ref _pipelineGeneration);
-        _pipeline?.Dispose();
-        _pipeline = null;
+        // HostLoop 自身的轮次清理、连接失败清理和窗口关闭 Dispose 可能并发发生。
+        // 串行化后，同一 punch/session/relay 不会被释放两次，也不会出现一个线程
+        // 刚读出字段、另一个线程已把它置空的竞态。
+        await _cleanupGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            Interlocked.Increment(ref _pipelineGeneration);
+            _pipeline?.Dispose();
+            _pipeline = null;
 
-        _portForwardHost?.Dispose();
-        _portForwardHost = null;
+            _portForwardHost?.Dispose();
+            _portForwardHost = null;
 
-        if (_punch is not null) { try { await _punch.DisposeAsync().ConfigureAwait(false); } catch { } _punch = null; }
-        if (_session is not null) { try { await _session.DisposeAsync().ConfigureAwait(false); } catch { } }
-        if (_relay is not null) { try { await _relay.DisposeAsync().ConfigureAwait(false); } catch { } }
-        _session = null;
-        _relay = null;
+            var punch = _punch;
+            _punch = null;
+            if (punch is not null) { try { await punch.DisposeAsync().ConfigureAwait(false); } catch { } }
+
+            var session = _session;
+            _session = null;
+            if (session is not null) { try { await session.DisposeAsync().ConfigureAwait(false); } catch { } }
+
+            var relay = _relay;
+            _relay = null;
+            if (relay is not null) { try { await relay.DisposeAsync().ConfigureAwait(false); } catch { } }
+        }
+        finally
+        {
+            _cleanupGate.Release();
+        }
     }
 
     private static void HookDiagnostics(RemoteSession session, string side)
