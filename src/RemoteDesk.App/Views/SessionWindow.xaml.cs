@@ -1455,9 +1455,6 @@ public partial class SessionWindow : Window
 
         CenterMenu.Visibility = Visibility.Visible;
         AnchorMenus();
-        // 布局完成后重校一次：菜单刚从 Collapsed 变 Visible 的当帧，
-        // 子菜单项还没有布局坐标，第一遍锚定拿到的是脏值
-        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, AnchorMenus);
         Motion.ExpandMenu(CenterMenu);
     }
 
@@ -1503,7 +1500,10 @@ public partial class SessionWindow : Window
         _submenuDelay.Tick += (_, _) =>
         {
             _submenuDelay!.Stop();
-            AnchorMenus();
+            // 只在「从关到开」时锚定：已经开着的子菜单绝不重新定位——
+            // 二次锚定哪怕只差 1px，用户看到的就是菜单「整体瞬移」
+            var firstOpen = submenu.Visibility != Visibility.Visible;
+            if (firstOpen) AnchorMenus();
             SendKeysMenu.Visibility = submenu == SendKeysMenu ? Visibility.Visible : Visibility.Collapsed;
             VdMenu.Visibility = submenu == VdMenu ? Visibility.Visible : Visibility.Collapsed;
             Motion.ExpandMenu(submenu);

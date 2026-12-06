@@ -50,11 +50,17 @@ public sealed class MediaPacket
     /// 单个 MediaPacket 编码后的明文上限。
     /// 真正的瓶颈不在中继（中继单帧 256 KiB），而在 FrameCodec 帧头：
     /// PayloadLength 是 u16（≤65535），加密还要再加 28 字节 overhead，
-    /// 所以明文必须 ≤ 65535-28 = 65507。留足余量取 60000，避免踩线被拒。
-    /// 画面管线必须按这个值分包——早期误按 200KB 打包，导致每一帧都被
-    /// FrameCodec.Build 拒绝，对端永远收不到画面（「正在等待对方画面」根因）。
+    /// 明文必须 ≤ 65535-28 = 65507。画面管线必须按这个值分包——早期误按
+    /// 200KB 打包，导致每一帧都被 FrameCodec.Build 拒绝（「正在等待对方画面」根因）。
+    ///
+    /// v1.2.62：60000 → 16384。UDP 通道上每个包要过 Fragmenter 分片 + Reassembler
+    /// 重组，丢一个分片整包作废：60KB 的包 ≈ 41 个 IP 分片，链路丢包 2% 时整包
+    /// 死亡率高达 56%——这就是「丢块自愈重发风暴」的放大器（重发也按 60KB 打包，
+    /// 重发包同样碎成 41 片再丢一次，风暴永不收敛），也是 P2P 模式下鼠标卡顿的
+    /// 主要推手。16KB ≈ 11 分片，同样丢包率下整包死亡率降到 ~10%。
+    /// 关键帧走中继 TCP（reliable），不受 UDP 丢包影响，分包变小只是多几个包。
     /// </summary>
-    public const int MaxPacketBytes = 60000;
+    public const int MaxPacketBytes = 16384;
 
     public int EstimatedSize
     {
