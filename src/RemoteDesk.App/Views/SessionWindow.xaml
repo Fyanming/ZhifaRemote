@@ -298,7 +298,7 @@
                                 Foreground="{StaticResource HudTextSecondary}" />
                         <TextBlock Grid.Column="1" Text="性能面板" Style="{StaticResource HudLabel}"
                                    Foreground="{StaticResource HudText}" />
-                        <TextBlock x:Name="StatsToggleText" Grid.Column="2" Text="显示"
+                        <TextBlock x:Name="StatsToggleText" Grid.Column="2" Text="关"
                                    Style="{StaticResource HudLabel}"
                                    Foreground="{StaticResource HudTextTertiary}" />
                     </Grid>
@@ -388,7 +388,7 @@
                 <ContentControl Style="{StaticResource AcrylicMenuItem}" Tag="r1600x900" MouseLeftButtonUp="OnVdConfigClick">
                     <TextBlock Text="1600 × 900" Style="{StaticResource HudLabel}" Foreground="{StaticResource HudText}" />
                 </ContentControl>
-                <ContentControl Style="{StaticResource AcrylicMenuItem}" Tag="1920x1080" MouseLeftButtonUp="OnVdConfigClick">
+                <ContentControl Style="{StaticResource AcrylicMenuItem}" Tag="r1920x1080" MouseLeftButtonUp="OnVdConfigClick">
                     <TextBlock Text="1920 × 1080" Style="{StaticResource HudLabel}" Foreground="{StaticResource HudText}" />
                 </ContentControl>
                 <ContentControl Style="{StaticResource AcrylicMenuItem}" Tag="2560x1440" MouseLeftButtonUp="OnVdConfigClick">

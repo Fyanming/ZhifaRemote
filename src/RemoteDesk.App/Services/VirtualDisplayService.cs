@@ -179,11 +179,16 @@ public static class VirtualDisplayService
     }
 
     /// <summary>
-    /// 设置指定显示器的 DPI 缩放百分比（100/125/150/200）。
-    /// 微软没有 per-monitor DPI 的公开 API；通行做法是写
-    /// HKCU\Control Panel\Desktop\PerMonitorSettings\&lt;MonitorID&gt;\DpiValue
-    /// （相对 Preferred DPI 的步进：0=100%，1=125%，2=150%，3=175%，4=200%…）
-    /// 再广播 WM_SETTINGCHANGE 让 DWM 重新应用。部分驱动/系统版本可能不生效。
+    /// 设置指定显示器的 DPI 缩放百分比（100/125/150/200）。v1.2.63 重写。
+    ///
+    /// 主路径：DisplayConfig API（DISPLAYCONFIG_DEVICE_INFO_SET_DPI_VALUE，Windows
+    /// 设置 UI 调缩放滑块用的就是这套内部机制）。v1.2.61/62 的注册表方案实测失败：
+    /// 用户已换用 GameViewer 虚拟显示器驱动，它从未在系统设置里调过缩放，
+    /// PerMonitorSettings 下根本没有它的键——注册表这条路对这种显示器永远无效。
+    /// DisplayConfig 不依赖任何注册表键，对虚拟显示器直接生效。
+    /// 注册表降级为兜底（显示器在系统设置里调过缩放、有键的场景）。
+    /// 幂等：先用 GET_DPI_VALUE 读当前步进，已是目标值就跳过——避免重复下发
+    /// 触发无谓的桌面重排（DPI 变更会让系统重绘桌面，被控端会短暂卡顿）。
     /// </summary>
     public static void ApplyDpiScale(string deviceName, int percent)
     {
@@ -191,41 +196,54 @@ public static class VirtualDisplayService
         {
             if (percent is not (100 or 125 or 150 or 200)) return;
 
-            // MonitorID：设备实例路径 + 显示器逻辑序号的组合串，注册表键名是
-            // 「#设备实例路径#n」形态。枚举 PerMonitorSettings 找前缀匹配的键。
+            var steps = percent switch
+            {
+                100 => 0,
+                125 => 1,
+                150 => 2,
+                200 => 4,
+                _ => 0,
+            };
+
+            if (TrySetDpiViaDisplayConfig(deviceName, steps, out var dcResult))
+            {
+                if (dcResult == DpiSetResult.AlreadyAtTarget)
+                    AppLog.Info($"虚拟屏 DPI 缩放已是 {percent}%，跳过（幂等）");
+                else
+                    AppLog.Info($"虚拟屏 DPI 缩放已应用：{percent}%（DisplayConfig SET_DPI_VALUE）");
+                return;
+            }
+            AppLog.Info($"DisplayConfig 设 DPI 未成功（{dcResult}），转注册表兜底");
+
+            // ---------- 注册表兜底（v1.2.61：键名 \ → # 归一化匹配） ----------
             var devices = Enumerate();
             var mi = devices.FirstOrDefault(m => string.Equals(m.DeviceName, deviceName, StringComparison.OrdinalIgnoreCase));
             if (mi is null) return;
 
             var deviceInstance = mi.DeviceId;
+            var normalized = deviceInstance.Replace('\\', '#');
             using var root = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
                 @"Control Panel\Desktop\PerMonitorSettings", writable: true);
             if (root is null)
             {
-                AppLog.Warn("PerMonitorSettings 键不存在，跳过 DPI 缩放设置（可在 Windows 显示设置手动调整）");
+                AppLog.Warn("PerMonitorSettings 键不存在，DPI 缩放未设置");
                 return;
             }
 
-            // 匹配键名：包含设备实例路径（大小写不敏感），命中第一个即可
+            var matched = false;
             foreach (var name in root.GetSubKeyNames())
             {
-                if (!name.Contains(deviceInstance, StringComparison.OrdinalIgnoreCase)) continue;
-
-                // DpiValue 是相对 PreferredDPI 的步进；120 DPI 步进：1 步 = 25%
-                // 100%→0, 125%→1, 150%→2, 200%→4（96*percent/100 向上取整到步进）
-                var steps = percent switch
-                {
-                    100 => 0,
-                    125 => 1,
-                    150 => 2,
-                    200 => 4,
-                    _ => 0,
-                };
+                if (!name.Contains(normalized, StringComparison.OrdinalIgnoreCase) &&
+                    !name.Contains(deviceInstance, StringComparison.OrdinalIgnoreCase)) continue;
+                matched = true;
                 using var sub = root.OpenSubKey(name, writable: true);
                 sub?.SetValue("DpiValue", steps, Microsoft.Win32.RegistryValueKind.DWord);
-                AppLog.Info($"虚拟屏 DPI 缩放已写入：{percent}%（{name}）");
+                AppLog.Info($"虚拟屏 DPI 缩放已写入注册表：{percent}%（{name}）");
                 break;
             }
+            if (!matched)
+                AppLog.Warn($"PerMonitorSettings 中未找到 {normalized} 的键，注册表兜底未生效" +
+                            "（先在 Windows 显示设置里对该显示器调一次缩放即可生成）");
 
             // 广播让系统应用（不广播可能要重启显示设置页才生效）
             SendMessageTimeout(HWND_BROADCAST, WM_SETTINGCHANGE, (IntPtr)0, Marshal.StringToHGlobalUni("WindowsDpiScaling"),
@@ -234,6 +252,175 @@ public static class VirtualDisplayService
         catch (Exception ex)
         {
             AppLog.Warn("虚拟屏 DPI 缩放设置异常", ex);
+        }
+    }
+
+    // ---------- DisplayConfig per-monitor DPI（v1.2.63） ----------
+
+    private enum DpiSetResult { Applied, AlreadyAtTarget, PathNotFound, ApiFailed }
+
+    private const uint QDC_ONLY_ACTIVE_PATHS = 1;
+    private const int DCFG_GET_SOURCE_NAME = 1;   // DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME
+    private const int DCFG_GET_DPI_VALUE = -4;    // 私有类型号（社区长期验证，Win10 1709+）
+    private const int DCFG_SET_DPI_VALUE = -5;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LUID_DC
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DCI_HEADER
+    {
+        public int Type;
+        public LUID_DC AdapterId;
+        public uint Id;
+        public int Size;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DCI_RATIONAL
+    {
+        public uint Numerator;
+        public uint Denominator;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DCI_PATH_SOURCE_INFO
+    {
+        public LUID_DC AdapterId;
+        public uint Id;
+        public uint ModeInfoIdx;
+        public uint StatusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DCI_PATH_TARGET_INFO
+    {
+        public LUID_DC AdapterId;
+        public uint Id;
+        public uint OutputTechnology;
+        public uint Rotation;
+        public uint Scaling;
+        public DCI_RATIONAL RefreshRate;
+        public uint ScanlineOrdering;
+        public int TargetAvailable;
+        public uint ModeInfoIdx;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DCI_PATH_INFO
+    {
+        public DCI_PATH_SOURCE_INFO SourceInfo;
+        public DCI_PATH_TARGET_INFO TargetInfo;
+        public uint Flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DCI_SOURCE_NAME
+    {
+        public DCI_HEADER Header;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string ViewGdiDeviceName;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DCI_DPI_VALUE
+    {
+        public DCI_HEADER Header;
+        public int DpiValue;   // 相对 Preferred DPI 的步进：0=100%，1=125%，2=150%…
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
+
+    [DllImport("user32.dll")]
+    private static extern int QueryDisplayConfig(uint flags, ref uint numPathArrayElements,
+        [In, Out] DCI_PATH_INFO[] pathArray, ref uint numModeInfoArrayElements,
+        [In, Out] DCI_MODE_INFO[] modeInfoArray);
+
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigGetDeviceInfo(ref DCI_SOURCE_NAME requestPacket);
+
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigGetDeviceInfo(ref DCI_DPI_VALUE requestPacket);
+
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigSetDeviceInfo(ref DCI_DPI_VALUE requestPacket);
+
+    /// <summary>
+    /// 纯缓冲：QueryDisplayConfig 只往里写、我们不读。原生 DISPLAYCONFIG_MODE_INFO
+    /// 是 64 字节，缓冲必须不小于它——用 Explicit Size=64 精确对齐，绝不能小。
+    /// </summary>
+    [StructLayout(LayoutKind.Explicit, Size = 64)]
+    private struct DCI_MODE_INFO
+    {
+    }
+
+    /// <summary>
+    /// 用 DisplayConfig 找到 GDI 设备名对应的活跃路径并设置 DPI 步进。
+    /// 返回 false 表示该路径上 API 失败（错误码记日志），调用方走注册表兜底。
+    /// </summary>
+    private static bool TrySetDpiViaDisplayConfig(string deviceName, int steps, out DpiSetResult result)
+    {
+        result = DpiSetResult.ApiFailed;
+        try
+        {
+            if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out var pathCount, out var modeCount) != 0)
+                return false;
+            if (pathCount == 0) { result = DpiSetResult.PathNotFound; return true; }
+
+            var paths = new DCI_PATH_INFO[pathCount];
+            var modes = new DCI_MODE_INFO[modeCount];
+            if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes) != 0)
+                return false;
+
+            for (var i = 0; i < pathCount; i++)
+            {
+                // 用 SOURCE_NAME 把每条路径映射回 GDI 设备名（\\.\DISPLAYn）
+                var src = new DCI_SOURCE_NAME();
+                src.Header.Type = DCFG_GET_SOURCE_NAME;
+                src.Header.AdapterId = paths[i].SourceInfo.AdapterId;
+                src.Header.Id = paths[i].SourceInfo.Id;
+                src.Header.Size = Marshal.SizeOf<DCI_SOURCE_NAME>();
+                if (DisplayConfigGetDeviceInfo(ref src) != 0) continue;
+                if (!string.Equals(src.ViewGdiDeviceName, deviceName, StringComparison.OrdinalIgnoreCase)) continue;
+
+                // 幂等检查：当前步进已等于目标就不再下发
+                var cur = new DCI_DPI_VALUE();
+                cur.Header.Type = DCFG_GET_DPI_VALUE;
+                cur.Header.AdapterId = paths[i].SourceInfo.AdapterId;
+                cur.Header.Id = paths[i].SourceInfo.Id;
+                cur.Header.Size = Marshal.SizeOf<DCI_DPI_VALUE>();
+                if (DisplayConfigGetDeviceInfo(ref cur) == 0 && cur.DpiValue == steps)
+                {
+                    result = DpiSetResult.AlreadyAtTarget;
+                    return true;
+                }
+
+                var set = new DCI_DPI_VALUE();
+                set.Header.Type = DCFG_SET_DPI_VALUE;
+                set.Header.AdapterId = paths[i].SourceInfo.AdapterId;
+                set.Header.Id = paths[i].SourceInfo.Id;
+                set.Header.Size = Marshal.SizeOf<DCI_DPI_VALUE>();
+                set.DpiValue = steps;
+                var r = DisplayConfigSetDeviceInfo(ref set);
+                result = r == 0 ? DpiSetResult.Applied : DpiSetResult.ApiFailed;
+                if (r != 0)
+                    AppLog.Warn($"DisplayConfig SET_DPI_VALUE 返回 {r}（0=成功）");
+                return true;
+            }
+
+            result = DpiSetResult.PathNotFound;
+            AppLog.Warn($"DisplayConfig 活跃路径中未找到 {deviceName}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("DisplayConfig DPI 异常：" + ex.Message);
+            return false;
         }
     }
 
@@ -319,9 +506,10 @@ public static class VirtualDisplayService
             var dm = new DEVMODE();
             dm.dmSize = (short)Marshal.SizeOf<DEVMODE>();
             if (!EnumDisplaySettings(deviceName, ENUM_CURRENT_SETTINGS, ref dm)) return false;
-            // CDS_SET_PRIMARY 必须配合 CDS_UPDATEREGISTRY | CDS_NORESETBOH 才生效
+            // v1.2.63：去掉 0x100 野标志（DISP_CHANGE_BADFLAGS，实测每次返回 -4）。
+            // CDS_SET_PRIMARY 按文档与 CDS_UPDATEREGISTRY 搭配即可。
             var r = ChangeDisplaySettingsEx(deviceName, ref dm, IntPtr.Zero,
-                CDS_SET_PRIMARY | CDS_UPDATEREGISTRY | CDS_NORESETBOH, IntPtr.Zero);
+                CDS_SET_PRIMARY | CDS_UPDATEREGISTRY, IntPtr.Zero);
             if (r == 0)
             {
                 AppLog.Info($"已将 {deviceName} 设为主显示器");

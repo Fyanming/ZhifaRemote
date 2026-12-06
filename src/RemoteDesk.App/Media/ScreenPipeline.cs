@@ -131,7 +131,7 @@ public sealed class ScreenPipeline : IDisposable
     /// <summary>重发到此次数仍缺块，转关键帧全量覆盖（走中继，必达）。</summary>
     private const int RepairMaxAttempts = 3;
     private const int RepairQueueCap = 400;
-    private const int RepairMaxBlocksPerPass = 48;
+    private const int RepairMaxBlocksPerPass = 16;
 
     /// <summary>
     /// 请求立刻回报一帧光标位置（控制端结束本地预测前发来的同步请求，v1.2.46）。
@@ -529,7 +529,8 @@ public sealed class ScreenPipeline : IDisposable
                 {
                     try
                     {
-                        var (rp, rb) = await SendFrameStreamingAsync(session, repairDue, keyframe: false, ct)
+                        var (rp, rb) = await SendFrameStreamingAsync(session, repairDue, keyframe: false, ct,
+                                blocksPerPacket: 4)
                             .ConfigureAwait(false);
                         if (rp > 0)
                         {
@@ -824,7 +825,8 @@ public sealed class ScreenPipeline : IDisposable
     /// 返回（发出的包数，发出的字节数）。
     /// </summary>
     private async Task<(int Packets, long Bytes)> SendFrameStreamingAsync(
-        RemoteSession session, List<BlockDiffer.DirtyRect> dirty, bool keyframe, CancellationToken ct)
+        RemoteSession session, List<BlockDiffer.DirtyRect> dirty, bool keyframe, CancellationToken ct,
+        int blocksPerPacket = int.MaxValue)
     {
         var frameW = (ushort)Math.Min(ushort.MaxValue, _source.Width);
         var frameH = (ushort)Math.Min(ushort.MaxValue, _source.Height);
@@ -854,8 +856,11 @@ public sealed class ScreenPipeline : IDisposable
 
             // 按单包上限装箱；装不下就立刻封口发送当前包、另起一包（流式）。
             // 单块块头开销 13 字节（MediaPacket 编码格式）。
+            // blocksPerPacket（v1.2.63）：repair 重发用小包——巨包碎成几十个 IP 分片，
+            // 丢一片整包作废，重发包自己再丢、风暴永不收敛；小包让部分重发必然到达。
             if (packet.Blocks.Count > 0 &&
-                packet.EstimatedSize + 13 + block.Jpeg.Length > MediaPacket.MaxPacketBytes)
+                (packet.EstimatedSize + 13 + block.Jpeg.Length > MediaPacket.MaxPacketBytes
+                 || packet.Blocks.Count >= blocksPerPacket))
             {
                 await session.SendMediaAsync(packet, ct, reliable: keyframe).ConfigureAwait(false);
                 packets++;

@@ -71,24 +71,53 @@ public sealed class SessionCoordinator : IAsyncDisposable
     /// （旧差分器的块尺寸已经不对了，继续用会把画面切成错位的小块），
     /// 所以这里是「关掉重建」而不是「改个字段」。
     /// </summary>
+    /// <summary>
+    /// 管线「关旧建新」的串行闸门（v1.2.63）：画质切换、虚拟屏配置、自愈重建可能来自
+    /// 不同线程（UI / 接收线程的 Task.Run / 管线自振），并发执行会交叉 Dispose/Start
+    /// 两代管线。信号量把换代变成严格的先后关系。
+    /// </summary>
+    private static readonly SemaphoreSlim PipelineSwapGate = new(1, 1);
+
     public void RestartPipeline(int quality, int maxFps)
     {
-        var session = _session;
-        Interlocked.Increment(ref _pipelineGeneration);
-        _pipeline?.Dispose();
-        _pipeline = null;
+        PipelineSwapGate.Wait();
+        try
+        {
+            var session = _session;
+            Interlocked.Increment(ref _pipelineGeneration);
+            _pipeline?.Dispose();
+            _pipeline = null;
 
-        if (session is null) return;
+            if (session is null) return;
 
-        var next = BuildPipeline(quality, maxFps);
-        if (!next.Open()) return;
+            var next = BuildPipeline(quality, maxFps);
+            if (!next.Open())
+            {
+                // 显示模式切换 / 拓扑重配的余波会让第一次打开采集源失败（DXGI 报设备移除等）：
+                // 等一拍重试一次。两次都失败就保持无管线，等待 OwnerRestartRequested
+                // 自愈或下次画质/配置变更再触发，不在这里无限打转。
+                Thread.Sleep(600);
+                next.Dispose();
+                next = BuildPipeline(quality, maxFps);
+                if (!next.Open())
+                {
+                    AppLog.Warn("画面管线重建失败（两次打开采集源均未成功），等待下次触发");
+                    next.Dispose();
+                    return;
+                }
+            }
 
-        // v1.2.58：管线自愈重建（虚拟屏锁定丢失）挂钩——用当前设置的原参数重建，
-        // 与画质切换共用 RestartPipeline 的关旧建新路径。
-        next.OwnerRestartRequested = _ => RestartPipeline(Settings.Current.Quality, Settings.Current.MaxFps);
+            // v1.2.58：管线自愈重建（虚拟屏锁定丢失）挂钩——用当前设置的原参数重建，
+            // 与画质切换共用 RestartPipeline 的关旧建新路径。
+            next.OwnerRestartRequested = _ => RestartPipeline(Settings.Current.Quality, Settings.Current.MaxFps);
 
-        next.Start(session);
-        _pipeline = next;
+            next.Start(session);
+            _pipeline = next;
+        }
+        finally
+        {
+            PipelineSwapGate.Release();
+        }
     }
 
     /// <summary>
@@ -383,25 +412,61 @@ public sealed class SessionCoordinator : IAsyncDisposable
                     catch (Exception ex) { AppLog.Debug("光标同步请求处理失败：" + ex.Message); }
                 };
 
-                // 虚拟屏配置下发（v1.2.60）：控制端「控制」菜单里改分辨率/缩放。
-                // 持久化到本地设置，活跃会话即时重建画面管线（BuildPipeline 会按新
-                // 设置改虚拟屏模式并重新锁定采集矩形）。无虚拟屏时 BuildPipeline
-                // 自己会打警告并回退物理屏，这里不重复判断。
+                // 虚拟屏配置下发（v1.2.60，v1.2.63 重写）：控制端「控制」菜单里改分辨率/缩放。
+                //
+                // 必须离开会话接收线程：ChangeDisplaySettingsEx + DPI 变更 + 管线重建会阻塞
+                // 数秒，同步执行会把鼠标/键盘帧全部堵在接收循环里——「切虚拟屏时鼠标卡死」
+                // 的根源。移到线程池后，接收循环照常吞吐输入帧。
+                //
+                // 等「系统真正完成重配」用轮询（最多 1.2s、每 120ms 查一次实际矩形），
+                // 不再固定 sleep 800ms——模式切换完成早了就提前继续，配置下发更快。
                 session.VdConfigReceived += (w, h, scale) =>
                 {
-                    try
+                    _ = Task.Run(async () =>
                     {
-                        var s = Settings.Current;
-                        if (w > 0 && h > 0) { s.VirtualDisplayWidth = w; s.VirtualDisplayHeight = h; }
-                        if (scale > 0) s.VirtualDisplayScale = scale;
-                        s.Save();
-                        AppLog.Info($"收到虚拟屏配置：{w}×{h} 缩放 {scale}%（0=跟随），重建画面管线");
-                        RestartPipeline(s.Quality, s.MaxFps);
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLog.Warn("虚拟屏配置处理失败：" + ex.Message);
-                    }
+                        try
+                        {
+                            var s = Settings.Current;
+                            if (w > 0 && h > 0) { s.VirtualDisplayWidth = w; s.VirtualDisplayHeight = h; }
+                            if (scale > 0) s.VirtualDisplayScale = scale;
+                            s.Save();
+                            AppLog.Info($"收到虚拟屏配置：{w}×{h} 缩放 {scale}%（0=跟随），重建画面管线");
+
+                            if (s.VirtualDisplay && VirtualDisplayService.FindVirtual() is { } vd)
+                            {
+                                // 先应用目标分辨率/缩放（两者都幂等：已是目标值就跳过，不触发
+                                // 无谓的桌面重排——重排本身就会让被控端桌面卡顿一两秒）
+                                if (w > 0 && h > 0)
+                                    VirtualDisplayService.ApplyResolution(vd.DeviceName, s.VirtualDisplayWidth, s.VirtualDisplayHeight);
+                                if (scale > 0)
+                                    VirtualDisplayService.ApplyDpiScale(vd.DeviceName, s.VirtualDisplayScale);
+
+                                // 轮询等系统完成显示拓扑重配（FindVirtual 的矩形到位即算完成）；
+                                // 纯缩放变更没有矩形可观察，固定短等 400ms 即可
+                                if (w > 0 && h > 0)
+                                {
+                                    var deadline = Environment.TickCount64 + 1200;
+                                    while (Environment.TickCount64 < deadline)
+                                    {
+                                        await Task.Delay(120).ConfigureAwait(false);
+                                        var now = VirtualDisplayService.FindVirtual();
+                                        if (now is null) break; // 显示器暂时消失（重配中）：别空转，交给重建兜底
+                                        if (now.Width == w && now.Height == h) break;
+                                    }
+                                }
+                                else
+                                {
+                                    await Task.Delay(400).ConfigureAwait(false);
+                                }
+                            }
+
+                            RestartPipeline(s.Quality, s.MaxFps);
+                        }
+                        catch (Exception ex)
+                        {
+                            AppLog.Warn("虚拟屏配置处理失败：" + ex.Message);
+                        }
+                    });
                 };
 
                 // 延迟探测：控制端发 ping，这里原 token 回 pong。走与画面相同的路由（P2P 优先），
