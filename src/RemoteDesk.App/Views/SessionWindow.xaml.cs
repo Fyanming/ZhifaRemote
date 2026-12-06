@@ -210,10 +210,19 @@ public partial class SessionWindow : Window
             _rttEma = double.IsNaN(_rttEma) ? rtt : _rttEma * 0.7 + rtt * 0.3;
         });
 
-        // 交互模式全局隐藏本机系统光标：合成光标层是屏幕上唯一的箭头。
+        // 交互模式隐藏本机系统光标：合成光标层是屏幕上唯一的箭头。
         // 元素级 Cursor=None 盖不住菜单项/窗口边框，那些地方会冒出第二个箭头——
-        // 这就是"有时多个鼠标"的根因。OverrideCursor 是应用级的，能彻底压掉。
-        if (!_viewOnly) Mouse.OverrideCursor = Cursors.None;
+        // 这就是"有时多个鼠标"的根因。所以用应用级 OverrideCursor 压掉。
+        // 但 v1.2.61 修正：None 只在「悬停画面」时生效。之前是启动时一次性设成 None，
+        // 指针移到 HUD/菜单上光标也看不见（"鼠标在选项卡上不显示"）。
+        // MouseEnter/MouseLeave 按命中测试触发：指针压在浮层上时 MouseArea 收到 Leave，
+        // 恢复系统箭头；回到画面又收 Enter，重新隐藏。菜单/遮罩打开期间也自然落在 Leave 侧。
+        if (!_viewOnly)
+        {
+            Mouse.OverrideCursor = Cursors.None;
+            MouseArea.MouseEnter += (_, _) => Mouse.OverrideCursor = Cursors.None;
+            MouseArea.MouseLeave += (_, _) => Mouse.OverrideCursor = null;
+        }
 
         // 画面通道状态：P2P 打洞成功后从「中继」切到「P2P」，失败/断开自动回落。
         // 只在性能面板里显示，不打扰主画面；用户可据此判断当前走的是哪条路。
@@ -1439,8 +1448,16 @@ public partial class SessionWindow : Window
         Hud.ForceShow = true;
         MenuScrim.Visibility = Visibility.Visible;
 
+        // 状态列与当前实际状态对齐（之前只在点击开关那一刻更新，
+        // 若面板显隐被自愈/切面板改过，菜单里就是旧文案——"标签说显示，面板却开着"）
+        StatsToggleText.Text = _statsVisible ? "开" : "关";
+        UpdateClipboardLabel();
+
         CenterMenu.Visibility = Visibility.Visible;
         AnchorMenus();
+        // 布局完成后重校一次：菜单刚从 Collapsed 变 Visible 的当帧，
+        // 子菜单项还没有布局坐标，第一遍锚定拿到的是脏值
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, AnchorMenus);
         Motion.ExpandMenu(CenterMenu);
     }
 
@@ -1468,8 +1485,8 @@ public partial class SessionWindow : Window
     private void AnchorMenus()
     {
         CenterMenu.Anchor(CenterButton);
-        SendKeysMenu.AnchorRightOf(SendKeysItem);
-        VdMenu.AnchorRightOf(VdItem);
+        SendKeysMenu.AnchorRightOf(SendKeysItem, CenterMenu);
+        VdMenu.AnchorRightOf(VdItem, CenterMenu);
     }
 
     /// <summary>
@@ -1530,7 +1547,9 @@ public partial class SessionWindow : Window
     private void OnMenuStatsClick(object sender, MouseButtonEventArgs e)
     {
         _statsVisible = !_statsVisible;
-        StatsToggleText.Text = _statsVisible ? "隐藏" : "显示";
+        // 标签是「当前状态」而不是「下一个动作」：与剪贴板同步的「开/关」同一语义。
+        // 之前用「显示/隐藏」表动作，用户读成状态，体感就是「该显示的时候不显示」
+        StatsToggleText.Text = _statsVisible ? "开" : "关";
         // 显隐统一走 ApplyStatsVisibility（每次统计刷新也会对齐一次），不再依赖淡入动画的时序
         ApplyStatsVisibility();
         CloseMenus();
@@ -1747,6 +1766,9 @@ public partial class SessionWindow : Window
         // 性能面板不跟随 HUD 的绑定，回来时按用户上次的选择恢复
         ApplyStatsVisibility();
 
+        // 回到画面：重新隐藏本机光标（合成光标层接管；指针悬停 HUD 时 MouseLeave 会自动恢复箭头）
+        if (!_viewOnly) Mouse.OverrideCursor = Cursors.None;
+
         // 画面从右侧滑回：语义上「面板在画面之上」，返回就是把它推回右边
         Motion.CrossFade(outgoing: PanelLayer, incoming: ScreenLayer, offsetPx: 8, forward: false);
 
@@ -1803,6 +1825,8 @@ public partial class SessionWindow : Window
 
         StatsPanel.Visibility = Visibility.Collapsed;
         if (_menuOpen) CloseMenus();
+        // 面板是本机 UI：恢复系统箭头（画面区才隐藏光标，见 OnLoaded 的 MouseEnter/Leave 接线）
+        if (!_viewOnly) Mouse.OverrideCursor = null;
 
         switch (kind)
         {

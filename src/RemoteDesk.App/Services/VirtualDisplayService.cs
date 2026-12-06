@@ -198,6 +198,10 @@ public static class VirtualDisplayService
             if (mi is null) return;
 
             var deviceInstance = mi.DeviceId;
+            // 注册表键名会把设备实例路径里的「\」换成「#」（如 ROOT\DISPLAY\0000 →
+            // …#ROOT#DISPLAY#0000#…）。v1.2.61 修正：之前拿原始路径直接 Contains，
+            // 永远匹配不到任何键，DPI 缩放静默失效。两种形态都试，兼容不同 Windows 版本。
+            var normalized = deviceInstance.Replace('\\', '#');
             using var root = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
                 @"Control Panel\Desktop\PerMonitorSettings", writable: true);
             if (root is null)
@@ -206,10 +210,13 @@ public static class VirtualDisplayService
                 return;
             }
 
-            // 匹配键名：包含设备实例路径（大小写不敏感），命中第一个即可
+            // 匹配键名：归一化后的设备实例路径（大小写不敏感），命中第一个即可
+            var matched = false;
             foreach (var name in root.GetSubKeyNames())
             {
-                if (!name.Contains(deviceInstance, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!name.Contains(normalized, StringComparison.OrdinalIgnoreCase) &&
+                    !name.Contains(deviceInstance, StringComparison.OrdinalIgnoreCase)) continue;
+                matched = true;
 
                 // DpiValue 是相对 PreferredDPI 的步进；120 DPI 步进：1 步 = 25%
                 // 100%→0, 125%→1, 150%→2, 200%→4（96*percent/100 向上取整到步进）
@@ -225,6 +232,14 @@ public static class VirtualDisplayService
                 sub?.SetValue("DpiValue", steps, Microsoft.Win32.RegistryValueKind.DWord);
                 AppLog.Info($"虚拟屏 DPI 缩放已写入：{percent}%（{name}）");
                 break;
+            }
+
+            if (!matched)
+            {
+                // 该显示器从未在系统设置里调过 DPI 时，PerMonitorSettings 下可能还没有它的键；
+                // 键名格式由系统定义，猜错名字写进去是无效键，所以只提示不硬造
+                AppLog.Warn($"PerMonitorSettings 中未找到 {deviceInstance} 的键，DPI 缩放未写入" +
+                            "（先在 Windows 显示设置里对该显示器调一次缩放即可生成）");
             }
 
             // 广播让系统应用（不广播可能要重启显示设置页才生效）

@@ -70,14 +70,20 @@ public class AcrylicMenu : Border
     }
 
     /// <summary>
-    /// 把菜单挂到某个元素右侧（子菜单用）。纵向对齐该元素顶部，超出底部则整体上移。
-    /// 这是「子菜单向右展开」的唯一定义处 —— 别在视图里手算 Margin。
+    /// 把子菜单贴到父菜单某一项的右侧（v1.2.61 重写）。
+    ///
+    /// 之前直接对根容器求 item 的 TranslatePoint：父菜单刚从 Collapsed 变 Visible 的
+    /// 那几帧里，菜单项还没完成布局，拿到的是从未排列过的脏坐标，子菜单会整块
+    /// 「飘」到屏幕另一头。现在横坐标以父菜单自己的 Margin 为基准（那是我们用
+    /// <see cref="Anchor"/> 亲手设置的，可信），纵坐标取 item 相对父菜单的偏移——
+    /// 这条 TranslatePoint 链路短（item → StackPanel → 父菜单），父菜单一旦完成
+    /// 排列就永远准确。子菜单与父菜单在几何上不可能再分离。
     /// </summary>
-    public void AnchorRightOf(FrameworkElement item, double gap = 4)
+    public void AnchorRightOf(FrameworkElement item, FrameworkElement parentMenu, double gap = 4)
     {
         if (Parent is not FrameworkElement host) return;
+        if (item is null || parentMenu is null) return;
 
-        var p = item.TranslatePoint(new Point(item.ActualWidth, 0), host);
         var hostW = host.ActualWidth;
         var hostH = host.ActualHeight;
 
@@ -85,12 +91,21 @@ public class AcrylicMenu : Border
         var w = DesiredSize.Width;
         var h = DesiredSize.Height;
 
-        var x = p.X + gap;
-        var y = p.Y - 6;
+        // 父菜单宽度：已完成排列用 ActualWidth，否则退回 DesiredSize（Measure 过就有值）
+        var menuW = parentMenu.ActualWidth > 0 ? parentMenu.ActualWidth : parentMenu.DesiredSize.Width;
+        var baseX = parentMenu.Margin.Left;
+        var baseY = parentMenu.Margin.Top;
 
-        // 右侧放不下就翻到左边：总比被裁掉好
-        if (x + w > hostW - 8) x = Math.Max(8, p.X - item.ActualWidth - w - gap);
+        // item 相对父菜单的纵向偏移；父菜单未排列时 (0,0)，仅首帧轻微偏移，随后会被重锚
+        var itemY = item.TranslatePoint(new Point(0, 0), parentMenu).Y;
+
+        var x = baseX + menuW + gap;
+        var y = baseY + itemY - 6;
+
+        // 右侧放不下就翻到父菜单左边：总比被裁掉好
+        if (x + w > hostW - 8) x = Math.Max(8, baseX - w - gap);
         if (y + h > hostH - 8) y = Math.Max(8, hostH - h - 8);
+        if (y < 8) y = 8;
 
         HorizontalAlignment = HorizontalAlignment.Left;
         VerticalAlignment = VerticalAlignment.Top;
