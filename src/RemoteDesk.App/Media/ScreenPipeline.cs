@@ -628,8 +628,19 @@ public sealed class ScreenPipeline : IDisposable
                 // 流式编码 + 发送（v1.2.49）：每装满一个包立刻发出去，不等整帧编完。
                 // 旧实现（BuildPackets）要把首帧全量的 ~1000 个块全部 JPEG 编码完
                 // 才开始发送，「正在等待对方画面」要多熬好几秒。
+                //
+                // v1.2.64 高动态帧自动升级可靠通道：拖动窗口/大范围滚动时每帧脏块
+                // 极多（几十上百块 → 几十个 UDP 包瞬间涌入），接收端重组与分发循环
+                // 跟不上洪泛，分片超窗作废 → 控制端画面「一块块消失」。判定按脏区
+                // 面积：合计 ≥ 约 1/3 全屏即整帧改走中继可靠 TCP（200Mbps 中继 +
+                // 家用宽带都扛得住，可靠有序，洞不可能出现）；轻微变化仍走 UDP 低延迟。
+                long dirtyArea = 0;
+                foreach (var d in dirty) dirtyArea += (long)d.Width * d.Height;
+                var heavyFrame = !keyframe && dirtyArea >= (_source.Width * (long)_source.Height) / 3;
+
                 var (packetCount, sentBytes) =
-                    await SendFrameStreamingAsync(session, dirty, keyframe, ct).ConfigureAwait(false);
+                    await SendFrameStreamingAsync(session, dirty, keyframe, ct, reliable: heavyFrame)
+                        .ConfigureAwait(false);
                 if (packetCount == 0)
                 {
                     AppLog.Debug($"画面诊断：脏块 {dirty.Count} 个，但编码输出 0 包（尺寸 {_source.Width}×{_source.Height}）");
@@ -654,10 +665,12 @@ public sealed class ScreenPipeline : IDisposable
                     // 关键帧已全量覆盖画布：清空 repair 队列（旧块基准已无效）
                     _repairQueue.Clear();
                 }
-                else
+                else if (!heavyFrame)
                 {
                     // v1.2.59：登记刚发出的脏块，1.5s/3s 后重发——UDP 丢块时
-                    // 静态桌面也能自动补洞（「窗口一块一块消失」的根治）
+                    // 静态桌面也能自动补洞（「窗口一块一块消失」的根治）。
+                    // v1.2.64：高动态帧整帧走可靠 TCP，块不可能丢，登记进队列
+                    // 只会白白挤爆 400 上限并引发无谓重发——跳过。
                     EnqueueRepairs(dirty, now);
                 }
             }
@@ -826,8 +839,12 @@ public sealed class ScreenPipeline : IDisposable
     /// </summary>
     private async Task<(int Packets, long Bytes)> SendFrameStreamingAsync(
         RemoteSession session, List<BlockDiffer.DirtyRect> dirty, bool keyframe, CancellationToken ct,
-        int blocksPerPacket = int.MaxValue)
+        int blocksPerPacket = int.MaxValue, bool? reliable = null)
     {
+        // reliable 未指定时维持历史行为：只有关键帧走可靠通道。
+        // v1.2.64 起高动态帧（拖动窗口等）由调用方判定后显式传 true。
+        var rel = reliable ?? keyframe;
+
         var frameW = (ushort)Math.Min(ushort.MaxValue, _source.Width);
         var frameH = (ushort)Math.Min(ushort.MaxValue, _source.Height);
         var stride = _source.Width * 4;
@@ -862,7 +879,7 @@ public sealed class ScreenPipeline : IDisposable
                 (packet.EstimatedSize + 13 + block.Jpeg.Length > MediaPacket.MaxPacketBytes
                  || packet.Blocks.Count >= blocksPerPacket))
             {
-                await session.SendMediaAsync(packet, ct, reliable: keyframe).ConfigureAwait(false);
+                await session.SendMediaAsync(packet, ct, reliable: rel).ConfigureAwait(false);
                 packets++;
                 bytes += packet.EstimatedSize;
                 packet = NewPacket(frameW, frameH);
@@ -873,7 +890,7 @@ public sealed class ScreenPipeline : IDisposable
 
         if (packet.Blocks.Count > 0)
         {
-            await session.SendMediaAsync(packet, ct, reliable: keyframe).ConfigureAwait(false);
+            await session.SendMediaAsync(packet, ct, reliable: rel).ConfigureAwait(false);
             packets++;
             bytes += packet.EstimatedSize;
         }
