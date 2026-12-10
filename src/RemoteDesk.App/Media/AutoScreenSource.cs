@@ -36,6 +36,7 @@ public sealed class AutoScreenSource : IScreenSource
     public bool Open()
     {
         DisposeActive();
+        _regionMode = false;
 
         try
         {
@@ -63,11 +64,36 @@ public sealed class AutoScreenSource : IScreenSource
     }
 
     /// <summary>
-    /// 区域采集（虚拟屏）：DXGI 做不到，直接用 GDI。
+    /// 区域采集（虚拟屏）。v1.2.65 参考 RustDesk 改造：DXGI 只能复制「整块输出」，
+    /// 但虚拟屏锁定区域几乎总是恰好等于整个虚拟显示器输出（虚拟屏设为主屏 @(0,0)）——
+    /// 这种情况下整块输出的 DXGI 复制就是我们要的画面，不必退回 GDI BitBlt。
+    /// GDI BitBlt 是纯 CPU 整屏搬运（1080p 每帧 ~8MB memcpy），是被控端延迟的大头；
+    /// DXGI 走 GPU、静止时零拷贝。区域与输出边界不完全一致（真局部矩形）才回退 GDI。
     /// </summary>
     public bool Open(int x, int y, int width, int height)
     {
         DisposeActive();
+        _regionMode = true;
+        _regionX = x; _regionY = y; _regionW = width; _regionH = height;
+
+        // 先试 DXGI：只有当它选中的输出恰好就是锁定区域时才采用
+        try
+        {
+            var dxgi = new DxgiScreenSource();
+            if (dxgi.Open() &&
+                dxgi.OriginX == x && dxgi.OriginY == y &&
+                dxgi.Width == width && dxgi.Height == height)
+            {
+                _active = dxgi;
+                return true;
+            }
+            dxgi.Dispose();
+        }
+        catch (Exception)
+        {
+            // DXGI 异常不致命，回退 GDI
+        }
+
         var gdi = new GdiScreenSource();
         if (gdi.Open(x, y, width, height))
         {
@@ -93,6 +119,7 @@ public sealed class AutoScreenSource : IScreenSource
         // 或显示器拓扑变化后会持续 ACCESS_LOST。Open() 是成功的，所以启动时的
         // 回退逻辑救不了——表现为连上了、HUD 一直 0fps。
         // 这里连续失败 5 次就换成 GDI BitBlt，画面立刻恢复（清晰度/性能略降但能用）。
+        // v1.2.65：回退保持区域语义（区域模式按原矩形回退，不抓整屏）。
         if (active is DxgiScreenSource && ++_consecutiveFailures >= 5)
         {
             var hr = ((DxgiScreenSource)active).LastAcquireHr;
@@ -101,7 +128,10 @@ public sealed class AutoScreenSource : IScreenSource
             DisposeActive();
 
             var gdi = new GdiScreenSource();
-            if (gdi.Open())
+            var ok = _regionMode
+                ? gdi.Open(_regionX, _regionY, _regionW, _regionH)
+                : gdi.Open();
+            if (ok)
             {
                 _active = gdi;
                 return gdi.Capture(needsPixels);
@@ -113,6 +143,10 @@ public sealed class AutoScreenSource : IScreenSource
     }
 
     private int _consecutiveFailures;
+
+    // 区域模式参数（v1.2.65）：运行期 GDI 回退时按原区域打开
+    private bool _regionMode;
+    private int _regionX, _regionY, _regionW, _regionH;
 
     private void DisposeActive()
     {

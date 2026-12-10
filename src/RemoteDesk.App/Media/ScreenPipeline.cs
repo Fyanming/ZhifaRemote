@@ -629,17 +629,15 @@ public sealed class ScreenPipeline : IDisposable
                 // 旧实现（BuildPackets）要把首帧全量的 ~1000 个块全部 JPEG 编码完
                 // 才开始发送，「正在等待对方画面」要多熬好几秒。
                 //
-                // v1.2.64 高动态帧自动升级可靠通道：拖动窗口/大范围滚动时每帧脏块
-                // 极多（几十上百块 → 几十个 UDP 包瞬间涌入），接收端重组与分发循环
-                // 跟不上洪泛，分片超窗作废 → 控制端画面「一块块消失」。判定按脏区
-                // 面积：合计 ≥ 约 1/3 全屏即整帧改走中继可靠 TCP（200Mbps 中继 +
-                // 家用宽带都扛得住，可靠有序，洞不可能出现）；轻微变化仍走 UDP 低延迟。
-                long dirtyArea = 0;
-                foreach (var d in dirty) dirtyArea += (long)d.Width * d.Height;
-                var heavyFrame = !keyframe && dirtyArea >= (_source.Width * (long)_source.Height) / 3;
-
+                // v1.2.65（参考 RustDesk）：v1.2.64 曾把高动态帧整帧改走中继可靠 TCP
+                // 治「拖动一块块消失」，但 TCP 严格 FIFO——控制端回传的鼠标/键盘帧
+                // 全部排在几十 KB 媒体帧后面，队头阻塞让输入延迟暴涨。
+                // RustDesk 的做法是视频走不可靠通道 + 输入走小包立即发。现在恢复
+                // 增量块一律走 UDP，洪泛问题改用「发送节奏」解决：大包之间让出
+                // 2ms，一帧几十个包摊在几十毫秒里到达，接收端重组循环跟得上，
+                // 不再因瞬时洪泛丢分片。输入帧继续走可靠通道且体积小，几乎零排队。
                 var (packetCount, sentBytes) =
-                    await SendFrameStreamingAsync(session, dirty, keyframe, ct, reliable: heavyFrame)
+                    await SendFrameStreamingAsync(session, dirty, keyframe, ct)
                         .ConfigureAwait(false);
                 if (packetCount == 0)
                 {
@@ -665,12 +663,12 @@ public sealed class ScreenPipeline : IDisposable
                     // 关键帧已全量覆盖画布：清空 repair 队列（旧块基准已无效）
                     _repairQueue.Clear();
                 }
-                else if (!heavyFrame)
+                else
                 {
                     // v1.2.59：登记刚发出的脏块，1.5s/3s 后重发——UDP 丢块时
                     // 静态桌面也能自动补洞（「窗口一块一块消失」的根治）。
-                    // v1.2.64：高动态帧整帧走可靠 TCP，块不可能丢，登记进队列
-                    // 只会白白挤爆 400 上限并引发无谓重发——跳过。
+                    // v1.2.65 恢复登记：增量块重新全部走 UDP，可能丢，必须自愈兜底
+                    // （v1.2.64 曾对高动态帧跳过登记——那是因为它们走 TCP）。
                     EnqueueRepairs(dirty, now);
                 }
             }
@@ -882,6 +880,13 @@ public sealed class ScreenPipeline : IDisposable
                 await session.SendMediaAsync(packet, ct, reliable: rel).ConfigureAwait(false);
                 packets++;
                 bytes += packet.EstimatedSize;
+
+                // v1.2.65 节奏发送：大包（>8KB）之间让出 2ms，把一帧几十个包摊开，
+                // 接收端重组/解码循环不再被瞬时洪泛压垮丢分片。小包与关键帧
+                // （走 TCP）不 pace，交互延迟不受影响。
+                if (!rel && packet.EstimatedSize > 8 * 1024 && packets < 256)
+                    await Task.Delay(2, ct).ConfigureAwait(false);
+
                 packet = NewPacket(frameW, frameH);
             }
 

@@ -126,7 +126,10 @@ public sealed class ShellViewModel : ObservableObject
         }
         catch (ApiException ex)
         {
-            if (silent) return; // 后台轮询偶发失败不打扰用户，等下一轮自愈
+            // v1.2.65：列表还是空的时候，静默失败也要把错误亮出来——
+            // 否则首次加载赶上服务器抖动，用户面对一块纯白区域（没有任何
+            // 「为什么是空的」的说明），看起来就像窗口渲染坏了。
+            if (silent && Devices.Count > 0) return; // 已有数据：后台轮询偶发失败不打扰，等下一轮自愈
             await OnUiAsync(() =>
             {
                 ErrorText = ex.FriendlyMessage;
@@ -136,7 +139,7 @@ public sealed class ShellViewModel : ObservableObject
         catch (Exception ex)
         {
             AppLog.Error("刷新设备列表失败", ex);
-            if (silent) return;
+            if (silent && Devices.Count > 0) return;
             await OnUiAsync(() =>
             {
                 ErrorText = "网络异常，请检查与服务器的连接";

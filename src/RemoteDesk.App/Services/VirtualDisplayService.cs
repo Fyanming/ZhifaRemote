@@ -130,9 +130,15 @@ public static class VirtualDisplayService
     // ---------- v1.2.59 虚拟屏分辨率 / DPI 缩放 ----------
 
     /// <summary>
-    /// 把虚拟显示器切到指定分辨率。要求驱动支持该模式：先 EnumDisplaySettings
-    /// 枚举全部模式确认存在（任意刷新率），不存在就不动（IddSampleDriver 只认
-    /// INF 预定义模式）并返回 false 让调用方保留旧值。
+    /// 把虚拟显示器切到指定分辨率。
+    /// v1.2.65 重写切换阶梯：IddCx 虚拟屏驱动对「分辨率+刷新率组合」校验严格——
+    /// 旧实现拿当前刷新率（如 144Hz）配新分辨率去切，驱动模式表里没有这个组合，
+    /// 即使 1600×900 枚举存在也返回 DISP_CHANGE_BADMODE(-2)。
+    /// 现在按顺序尝试：
+    ///   1. 枚举条目的完整 DEVMODE（含它自己的刷新率）；
+    ///   2. 当前设置 + 仅改宽高（旧行为兜底）；
+    ///   3. 就近回退：面积差最小、宽高比一致优先的已枚举模式。
+    /// 幂等：当前已是目标分辨率直接返回。
     /// </summary>
     public static bool ApplyResolution(string deviceName, int width, int height)
     {
@@ -140,35 +146,51 @@ public static class VirtualDisplayService
         {
             if (width <= 0 || height <= 0) return false;
 
-            var supported = false;
+            var cur = new DEVMODE();
+            cur.dmSize = (short)Marshal.SizeOf<DEVMODE>();
+            if (!EnumDisplaySettings(deviceName, ENUM_CURRENT_SETTINGS, ref cur)) return false;
+            if (cur.dmPelsWidth == width && cur.dmPelsHeight == height) return true; // 已是目标，幂等短路
+
+            // 枚举驱动提供的全部模式
+            var modes = new List<DEVMODE>();
             var probe = new DEVMODE();
             probe.dmSize = (short)Marshal.SizeOf<DEVMODE>();
             for (var i = 0; EnumDisplaySettings(deviceName, i, ref probe); i++)
             {
-                if (probe.dmPelsWidth == width && probe.dmPelsHeight == height) { supported = true; break; }
+                modes.Add(probe);
+                probe = new DEVMODE { dmSize = probe.dmSize };
             }
-            if (!supported)
+
+            DEVMODE? best = null;
+            if (modes.Count > 0)
+                best = modes
+                    .OrderByDescending(m => m.dmPelsWidth == width && m.dmPelsHeight == height ? 2 : 0)
+                    .ThenBy(m => AspectDelta(m.dmPelsWidth, m.dmPelsHeight, width, height))
+                    .ThenBy(m => Math.Abs((long)m.dmPelsWidth * m.dmPelsHeight - (long)width * height))
+                    .First();
+
+            var attempts = new List<(DEVMODE Dm, string Note)>();
+            if (best is { } b && b.dmPelsWidth == width && b.dmPelsHeight == height)
+                attempts.Add((b, $"枚举模式 @{b.dmDisplayFrequency}Hz"));
+            attempts.Add((cur, "当前设置仅改宽高"));
+            if (best is { } b2 && (b2.dmPelsWidth != width || b2.dmPelsHeight != height))
+                attempts.Add((b2, $"就近回退 {b2.dmPelsWidth}×{b2.dmPelsHeight}@{b2.dmDisplayFrequency}Hz"));
+
+            foreach (var (dm, note) in attempts)
             {
-                AppLog.Warn($"虚拟屏不支持 {width}×{height}（驱动未提供该模式），保持当前分辨率");
-                return false;
+                var target = dm;
+                target.dmSize = (short)Marshal.SizeOf<DEVMODE>();
+                target.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+
+                var r = ChangeDisplaySettingsEx(deviceName, ref target, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero);
+                if (r == 0)
+                {
+                    AppLog.Info($"虚拟屏分辨率已切换：{target.dmPelsWidth}×{target.dmPelsHeight}@{target.dmDisplayFrequency}Hz（{note}）");
+                    return true;
+                }
+                AppLog.Warn($"虚拟屏分辨率切换尝试失败（{note}）：返回 {r}");
             }
-
-            var target = new DEVMODE();
-            target.dmSize = (short)Marshal.SizeOf<DEVMODE>();
-            if (!EnumDisplaySettings(deviceName, ENUM_CURRENT_SETTINGS, ref target)) return false;
-            if (target.dmPelsWidth == width && target.dmPelsHeight == height) return true; // 已是目标，幂等短路
-
-            target.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
-            target.dmPelsWidth = width;
-            target.dmPelsHeight = height;
-
-            var r = ChangeDisplaySettingsEx(deviceName, ref target, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero);
-            if (r == 0)
-            {
-                AppLog.Info($"虚拟屏分辨率已切换：{width}×{height}");
-                return true;
-            }
-            AppLog.Warn($"虚拟屏分辨率切换失败：{width}×{height} 返回 {r}");
+            AppLog.Warn($"虚拟屏分辨率切换全部尝试失败：目标 {width}×{height}，驱动提供 {modes.Count} 个模式");
             return false;
         }
         catch (Exception ex)
@@ -176,6 +198,15 @@ public static class VirtualDisplayService
             AppLog.Warn("虚拟屏分辨率设置异常", ex);
             return false;
         }
+    }
+
+    /// <summary>宽高比差（乘 100 后整数比较，避免浮点）。</summary>
+    private static long AspectDelta(int w, int h, int tw, int th)
+    {
+        if (w == 0 || h == 0 || tw == 0 || th == 0) return long.MaxValue;
+        var a = (long)w * th;
+        var b = (long)tw * h;
+        return Math.Abs(a - b);
     }
 
     /// <summary>
@@ -296,31 +327,27 @@ public static class VirtualDisplayService
         public uint StatusFlags;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct DCI_PATH_TARGET_INFO
-    {
-        public LUID_DC AdapterId;
-        public uint Id;
-        public uint OutputTechnology;
-        public uint Rotation;
-        public uint Scaling;
-        public DCI_RATIONAL RefreshRate;
-        public uint ScanlineOrdering;
-        public int TargetAvailable;
-        public uint ModeInfoIdx;
-    }
+    // v1.2.65：DCI_PATH_TARGET_INFO 已删除——它曾是 DCI_PATH_INFO 尺寸错位（68 vs 原生 64）
+    // 的元凶，现在 DCI_PATH_INFO 用 Explicit 64 字节布局，TargetInfo 部分作纯缓冲。
 
-    [StructLayout(LayoutKind.Sequential)]
+    [StructLayout(LayoutKind.Explicit, Size = 64, Pack = 4)]
     private struct DCI_PATH_INFO
     {
-        public DCI_PATH_SOURCE_INFO SourceInfo;
-        public DCI_PATH_TARGET_INFO TargetInfo;
-        public uint Flags;
+        // v1.2.65 修复：原生 DISPLAYCONFIG_PATH_INFO 总大小是 64 字节。
+        // 旧写法把 TargetInfo 全部展开成托管字段，得到 68 字节——stride 与原生
+        // 错位，QueryDisplayConfig 之后每条路径的字段全是错读的脏值。
+        // 现在用 Explicit 布局精确 64 字节：只声明我们要读的 SourceInfo（偏移 0，
+        // 20 字节），TargetInfo/Flags 部分作为纯缓冲不解释。
+        [FieldOffset(0)] public DCI_PATH_SOURCE_INFO SourceInfo;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct DCI_SOURCE_NAME
     {
+        // v1.2.65 修复：viewGdiDeviceName 是 32 个 WCHAR（64 字节）。旧结构没声明
+        // CharSet.Unicode，ByValTStr 按 ANSI 算只有 32 字节、结构总大小 52——
+        // 原生 API 要写 84 字节，栈越界，GET_SOURCE_NAME 必败。DPI 因此一直
+        // 走不到设置分支。
         public DCI_HEADER Header;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
         public string ViewGdiDeviceName;
@@ -368,14 +395,22 @@ public static class VirtualDisplayService
         result = DpiSetResult.ApiFailed;
         try
         {
-            if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out var pathCount, out var modeCount) != 0)
+            var bufErr = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out var pathCount, out var modeCount);
+            if (bufErr != 0)
+            {
+                AppLog.Warn($"DisplayConfig GetDisplayConfigBufferSizes 失败：{bufErr}");
                 return false;
+            }
             if (pathCount == 0) { result = DpiSetResult.PathNotFound; return true; }
 
             var paths = new DCI_PATH_INFO[pathCount];
             var modes = new DCI_MODE_INFO[modeCount];
-            if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes) != 0)
+            var qdcErr = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes);
+            if (qdcErr != 0)
+            {
+                AppLog.Warn($"DisplayConfig QueryDisplayConfig 失败：{qdcErr}");
                 return false;
+            }
 
             for (var i = 0; i < pathCount; i++)
             {
@@ -425,6 +460,7 @@ public static class VirtualDisplayService
     }
 
     private const int DM_PELSWIDTH = 0x00800000;
+    private const int DM_DISPLAYFREQUENCY = 0x00400000;
     private const int DM_PELSHEIGHT = 0x00100000;
     private const uint WM_SETTINGCHANGE = 0x001A;
 
