@@ -591,8 +591,11 @@ public sealed class ScreenPipeline : IDisposable
                 if (!_source.Capture(needsPixels: true))
                 {
                     _lastCaptureOk = false;
-                    // 锁屏 / 会话切换时采集会短暂失败，连续失败才重建采集源
-                    if (++consecutiveErrors >= 30)
+                    // 锁屏 / 会话切换时采集会短暂失败，连续失败才重建采集源。
+                    // v1.2.66：阈值 30 → 12（约 3 秒）。分辨率切换这类拓扑变化
+                    // 必须完整重建采集源，30 次（6~12 秒）的冻结太久了；
+                    // 重建本身成本只有几百毫秒，失败也只是再循环一轮，无害。
+                    if (++consecutiveErrors >= 12)
                     {
                         consecutiveErrors = 0;
                         ResetSource();
@@ -694,7 +697,7 @@ public sealed class ScreenPipeline : IDisposable
                     AppLog.Warn("关键帧发送失败：已重新排队全量重传（下一 tick 重试）");
                 }
 
-                if (consecutiveErrors >= 30)
+                if (consecutiveErrors >= 12)
                 {
                     // 连续异常说明采集源状态已坏：重置并强制下一帧全量重传
                     consecutiveErrors = 0;
@@ -805,6 +808,10 @@ public sealed class ScreenPipeline : IDisposable
     {
         try
         {
+            // v1.2.66：成功路径也要留痕。旧实现成功时完全静默，只有「DXGI 采集目标」
+            // 日志反复出现而看不到任何失败记录，排查"采集源为什么每 10 秒重开一次"
+            // 时完全无迹可寻。
+            AppLog.Info("连续采集失败：重建采集源");
             _source.Dispose();
             if (!OpenSource())
                 AppLog.Warn("画面采集源重建失败：可能处于锁屏或安全桌面");

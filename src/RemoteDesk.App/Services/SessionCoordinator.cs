@@ -702,6 +702,27 @@ public sealed class SessionCoordinator : IAsyncDisposable
         _pipeline?.Dispose();
         _pipeline = null;
 
+        // v1.2.66：拓扑调整前置。旧顺序「先启动管线 → 再设主屏/关物理屏」会让刚
+        // 打开的 DXGI 立刻 ACCESS_LOST，触发 30 连败冻结 + 静默重开循环（实测
+        // 一次会话 3 分钟内重开 10 次，每次伴随全量帧、黑块与数秒画面冻结——
+        // 用户看到的就是"拖动卡、块消失、首帧久"）。现在先把虚拟屏设为主屏、
+        // 关闭物理屏，等拓扑稳定后再打开采集源，DXGI 一次打开即稳定。
+        // 空窗说明：关物理屏到管线出画面的约 1 秒内，远端停在「等待画面」页
+        // （管线尚未启动，本来就没出过画面，不会出现黑屏闪烁）。
+        var topologySettled = false;
+        if (Settings.Current.VirtualDisplay && Settings.Current.PrivacyScreen
+            && VirtualDisplayService.FindVirtual() is { } vd)
+        {
+            VirtualDisplayService.SetPrimary(vd.DeviceName);
+            VirtualDisplayService.TurnOffDisplays();
+            _privacyScreenActive = true;
+            topologySettled = true;
+            try { await Task.Delay(900).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
+            if (session.State != SessionState.Active) return;
+            if (generation != Volatile.Read(ref _pipelineGeneration)) return;
+        }
+
         var wait = TimeSpan.FromSeconds(1.2);
         for (var attempt = 1; attempt <= 40; attempt++)
         {
@@ -722,19 +743,8 @@ public sealed class SessionCoordinator : IAsyncDisposable
                 // v1.2.58：管线自愈重建（虚拟屏锁定丢失）挂钩。
                 pipeline.OwnerRestartRequested = _ => RestartPipeline(Settings.Current.Quality, Settings.Current.MaxFps);
 
-                AppLog.Info($"画面管线已启动（第 {attempt} 次尝试）");
-
-                // 隐私屏：等管线在虚拟屏上跑起来再关物理屏才安全——
-                // 顺序反了会有「物理屏已黑、虚拟屏还没开始采」的空窗，远端看到一瞬黑屏。
-                if (Settings.Current.VirtualDisplay && Settings.Current.PrivacyScreen
-                    && VirtualDisplayService.FindVirtual() is { } vd)
-                {
-                    // 先把虚拟屏设为主屏：之后打开的窗口、任务栏、弹窗才会落在
-                    // 远程可见的区域，否则会「开在已经黑掉的物理屏上」，用户看不见也点不到。
-                    VirtualDisplayService.SetPrimary(vd.DeviceName);
-                    VirtualDisplayService.TurnOffDisplays();
-                    _privacyScreenActive = true;
-                }
+                AppLog.Info($"画面管线已启动（第 {attempt} 次尝试）"
+                            + (topologySettled ? "（拓扑已提前稳定，隐私屏已生效）" : ""));
 
                 StartPunch(session, room, "host");
                 StartFrameWatchdog(session, pipeline);

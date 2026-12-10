@@ -42,11 +42,22 @@ public sealed class DxgiScreenSource : IScreenSource
     // 0fps，一动窗口立刻恢复。这个错值把「正常静止」永久判成故障，是本版最关键的一处修复。
     private const int DxgiErrorWaitTimeout = unchecked((int)0x887A0027);
 
+    // DXGI_ERROR_ACCESS_LOST (0x887A0026)：Desktop Duplication 会话因显示拓扑变化
+    // （设主屏、关物理屏的隐私屏开关、分辨率切换、驱动重置）而失效。
+    // v1.2.66：这是可立即恢复的错误——重建 DuplicateOutput 即可，不再等上层 30 连败。
+    private const int DxgiErrorAccessLost = unchecked((int)0x887A0026);
+
     private Factory1? _factory;
     private Adapter1? _adapter;
     private Device? _device;
     private OutputDuplication? _dup;
     private Texture2D? _staging;
+    // v1.2.66：保存当前 output 的 Output1 引用，ACCESS_LOST 平滑重建时用它
+    // 重新 DuplicateOutput（分辨率没变就只换 duplication 会话，无缝恢复）。
+    private Output1? _output1;
+
+    /// <summary>上次平滑重建尝试时刻（TickCount64），节流 800ms 防拓扑重排风暴。</summary>
+    private long _lastReopenAt;
 
     /// <summary>光标状态复用已验证的 GDI 逻辑（热点、DPI、帧内坐标换算）。</summary>
     private readonly GdiScreenSource _cursor = new();
@@ -133,13 +144,14 @@ public sealed class DxgiScreenSource : IScreenSource
 
                     // 用「同一块 adapter」创建 D3D11 设备——跨适配器 DuplicateOutput 会失败。
                     device = new Device(adapter, DeviceCreationFlags.BgraSupport);
-                    using var output1 = output.QueryInterface<Output1>();
+                    var output1 = output.QueryInterface<Output1>();
                     var dup = output1.DuplicateOutput(device);
 
                     // 全部初始化成功才提交给字段，避免半成品状态。
                     _adapter = adapter;
                     _device = device;
                     _dup = dup;
+                    _output1 = output1; // v1.2.66：ACCESS_LOST 平滑重建需要它
                     _width = c.Width;
                     _height = c.Height;
                     OriginX = c.Left;
@@ -251,8 +263,18 @@ public sealed class DxgiScreenSource : IScreenSource
                 return true;
             }
 
-            // ACCESS_LOST 等真实失败：例如别的采集程序（UU 远程、OBS）抢占了
-            // 这个 output 的重复接口，或显示器拓扑变化。上层据此回退 GDI。
+            // ACCESS_LOST：显示拓扑变化（隐私屏开关/设主屏/分辨率切换）让 duplication
+            // 会话失效。v1.2.66 不再把它当普通采集失败——那会让上层连续失败 30 次
+            // （约 6~12 秒画面完全冻结）才静默重开整个采集源，每次重开伴随 GDI 预填充
+            // + 全量帧 + 控制端黑块。现在立即平滑重建；分辨率已变或重建失败才交上层。
+            if (hr.Code == DxgiErrorAccessLost && TrySmoothReopen())
+            {
+                LastAcquireHr = 0;
+                ConsecutiveFailures = 0;
+                return true;
+            }
+
+            // 其他真实失败：例如别的采集程序（UU 远程、OBS）抢占了这个 output。
             LastAcquireHr = hr.Code;
             ConsecutiveFailures++;
             return false;
@@ -295,11 +317,52 @@ public sealed class DxgiScreenSource : IScreenSource
         }
     }
 
+    /// <summary>
+    /// v1.2.66：ACCESS_LOST 平滑自愈。重建 DuplicateOutput 会话本身：
+    ///   · 分辨率/位置没变 → 只换 duplication 会话，staging/缓冲/差分器基准全部
+    ///     保留，亚秒级无缝恢复，不产生全量帧和黑块；
+    ///   · 分辨率已变或 output 已消失 → 返回 false，交上层完整重建采集源
+    ///     （此时发全量帧是合理的）。
+    /// 节流 800ms：拓扑重排（关物理屏 + 设主屏）往往连续抛多次 ACCESS_LOST，
+    /// 避免重建风暴。
+    /// </summary>
+    private bool TrySmoothReopen()
+    {
+        var now = Environment.TickCount64;
+        if (now - _lastReopenAt < 800) return false;
+        _lastReopenAt = now;
+
+        var output1 = _output1;
+        var device = _device;
+        if (output1 is null || device is null) return false;
+
+        try
+        {
+            // 拓扑变化后 output 可能已被移除/禁用，读 Description 就会抛异常——按失败处理
+            var desc = output1.Description;
+            var w = desc.DesktopBounds.Right - desc.DesktopBounds.Left;
+            var h = desc.DesktopBounds.Bottom - desc.DesktopBounds.Top;
+            if (w != _width || h != _height)
+                return false; // 分辨率变了：staging/缓冲尺寸全部失效，交上层完整重建
+
+            AppLog.Info("DXGI 通道失效（ACCESS_LOST）：平滑重建 Desktop Duplication");
+            _dup?.Dispose();
+            _dup = output1.DuplicateOutput(device);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("DXGI 平滑重建失败：" + ex.Message + "（交上层完整重建采集源）");
+            return false;
+        }
+    }
+
     private void Reset()
     {
         _cursor.Dispose();
         _staging?.Dispose(); _staging = null;
         _dup?.Dispose(); _dup = null;
+        _output1?.Dispose(); _output1 = null;
         _device?.Dispose(); _device = null;
         _adapter?.Dispose(); _adapter = null;
         _factory?.Dispose(); _factory = null;
