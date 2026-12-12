@@ -138,6 +138,10 @@ public sealed class UdpHoleChannel : IUdpDataChannel
     public long BytesSent { get; private set; }
     public long BytesReceived { get; private set; }
     public long DatagramsSent { get; private set; }
+    public long DatagramsReceived { get; private set; }
+
+    /// <summary>重组层统计（诊断用）：丢弃的整帧数 / 完成的整帧数。</summary>
+    public (long Dropped, long Completed) ReassemblyStats => (_reassembler.DroppedFrames, _reassembler.CompletedFrames);
 
     /// <summary>
     /// 初始化 socket 并做 STUN 探测，收集本地候选（单服务器，不做 NAT 类型判断）。
@@ -442,6 +446,7 @@ public sealed class UdpHoleChannel : IUdpDataChannel
                 }
 
                 BytesReceived += result.ReceivedBytes;
+                DatagramsReceived++;
                 var from = (IPEndPoint)result.RemoteEndPoint;
                 CoreLog.Debug($"[udp] 收到 {result.ReceivedBytes}B from {from}（本端 {LocalPort}）");
 

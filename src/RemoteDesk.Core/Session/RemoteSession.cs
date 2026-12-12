@@ -324,6 +324,7 @@ public sealed class RemoteSession : IAsyncDisposable
     private void OnBinary(byte[] data)
     {
         RelayFrameCount++;
+        Interlocked.Increment(ref _relayFrames);
         _inbound.Writer.TryWrite(data);
     }
 
@@ -378,6 +379,7 @@ public sealed class RemoteSession : IAsyncDisposable
     private void OnUdpFrame(byte[] frame)
     {
         UdpFrameCount++;
+        Interlocked.Increment(ref _udpFrames);
         _inbound.Writer.TryWrite(frame);
     }
 
@@ -385,11 +387,45 @@ public sealed class RemoteSession : IAsyncDisposable
     public long UdpFrameCount;
     public long RelayFrameCount;
 
+    /// <summary>
+    /// v1.2.68：传输层诊断循环。每 5 秒经 Trace 输出一条两端链路统计——
+    /// UDP/中继收到的原始帧数、重组完成/丢弃的整帧数。排查「块消失/卡顿」
+    /// 时这是判定丢包发生在哪一层的决定性数据（此前两端都没有这个读数，
+    /// 只能靠被控端盲重发日志间接推断，等于盲修）。
+    /// </summary>
+    private async Task TransportDiagnosticsLoopAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        long lastUdp = 0, lastRelay = 0, lastDropped = 0, lastCompleted = 0;
+        try
+        {
+            while (State == SessionState.Active && await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                var udp = Interlocked.Read(ref _udpFrames);
+                var relay = Interlocked.Read(ref _relayFrames);
+                var udpCh = _udp;
+                long dropped = 0, completed = 0;
+                if (udpCh is not null) (dropped, completed) = udpCh.ReassemblyStats;
+                var dUdp = udp - lastUdp; var dRelay = relay - lastRelay;
+                var dDrop = dropped - lastDropped; var dDone = completed - lastCompleted;
+                lastUdp = udp; lastRelay = relay; lastDropped = dropped; lastCompleted = completed;
+
+                Trace?.Invoke($"传输诊断(5s)：UDP帧 {dUdp}(累计{udp}) 中继帧 {dRelay}(累计{relay}) " +
+                              $"重组完成 {dDone}(累计{completed}) 重组丢弃 {dDrop}(累计{dropped})");
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private long _udpFrames;
+    private long _relayFrames;
+
     public async Task StartAsync(CancellationToken ct)
     {
         Attach();
         SetState(SessionState.Handshaking);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+        _ = TransportDiagnosticsLoopAsync(linked.Token);
 
         try
         {
