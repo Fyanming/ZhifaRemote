@@ -176,6 +176,10 @@ public sealed class ScreenPipeline : IDisposable
     public long SentBytes { get; private set; }
     public double LastEncodeMs { get; private set; }
 
+    /// <summary>v1.2.69：发送环节丢弃的块数（编码失败 + 发送失败），诊断「块消失」用。</summary>
+    private long _blocksDroppedBySend;
+    public long BlocksDroppedBySend => Interlocked.Read(ref _blocksDroppedBySend);
+
     /// <summary>光标消息发送次数（诊断用）。</summary>
     public long SentCursorMessages { get; private set; }
 
@@ -529,7 +533,7 @@ public sealed class ScreenPipeline : IDisposable
                 {
                     try
                     {
-                        var (rp, rb) = await SendFrameStreamingAsync(session, repairDue, keyframe: false, ct,
+                        var (rp, rb, rFailed) = await SendFrameStreamingAsync(session, repairDue, keyframe: false, ct,
                                 blocksPerPacket: 4)
                             .ConfigureAwait(false);
                         if (rp > 0)
@@ -540,6 +544,9 @@ public sealed class ScreenPipeline : IDisposable
                             _lastGoodSendAt = now;
                             AppLog.Debug($"丢块自愈：重发 {repairDue.Count} 块 / {rp} 包 / {rb}B");
                         }
+                        // v1.2.69：重发失败的块回队再试（内部已不抛发送异常，失败走返回值）
+                        foreach (var r in rFailed)
+                            EnqueueRepair(r, now + (RepairBaseDelayMs << repairAttempts), repairAttempts);
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception ex)
@@ -639,39 +646,46 @@ public sealed class ScreenPipeline : IDisposable
                 // 增量块一律走 UDP，洪泛问题改用「发送节奏」解决：大包之间让出
                 // 2ms，一帧几十个包摊在几十毫秒里到达，接收端重组循环跟得上，
                 // 不再因瞬时洪泛丢分片。输入帧继续走可靠通道且体积小，几乎零排队。
-                var (packetCount, sentBytes) =
+                var (packetCount, sentBytes, failedBlocks) =
                     await SendFrameStreamingAsync(session, dirty, keyframe, ct)
                         .ConfigureAwait(false);
-                if (packetCount == 0)
+                if (packetCount == 0 && failedBlocks.Count == 0)
                 {
                     AppLog.Debug($"画面诊断：脏块 {dirty.Count} 个，但编码输出 0 包（尺寸 {_source.Width}×{_source.Height}）");
                     continue;
                 }
 
-                if (SentFrames == 0)
+                if (SentFrames == 0 && packetCount > 0)
                 {
                     AppLog.Info($"首帧已发送：{_source.Width}×{_source.Height}，"
                                 + $"{packetCount} 包 / {sentBytes} 字节，编码+发送 {sw.Elapsed.TotalMilliseconds:0.0}ms");
                 }
 
-                SentFrames++;
+                if (packetCount > 0) SentFrames++;
                 SentBytes += sentBytes;
                 _lastFrameBytes = sentBytes;
                 _lastFrameSentAt = now;
                 _lastGoodSendAt = now;
                 LastEncodeMs = sw.Elapsed.TotalMilliseconds;
 
+                // v1.2.69：凡是「基准已推进但未送达」的块（编码失败、发送失败），统计留痕。
+                // 差分器在 Diff 时就推进了哈希基准，任何在发送环节被静默丢弃的块，
+                // 若不进 repair 自愈队列，静态桌面上永远不会再发（内容不变 → 永远不脏
+                // → 画布永久缺一块）——这正是「窗口一块块消失」的另一个缺口。
+                if (failedBlocks.Count > 0)
+                    Interlocked.Add(ref _blocksDroppedBySend, failedBlocks.Count);
+
                 if (keyframe)
                 {
-                    // 关键帧已全量覆盖画布：清空 repair 队列（旧块基准已无效）
+                    // 关键帧已全量覆盖画布：清空 repair 队列（旧块基准已无效）。
+                    // 关键帧自己的失败块在 Clear 之后登记，不能被误删。
                     _repairQueue.Clear();
+                    if (failedBlocks.Count > 0) EnqueueRepairs(failedBlocks, now);
                 }
                 else
                 {
-                    // v1.2.59：登记刚发出的脏块，1.5s/3s 后重发——UDP 丢块时
-                    // 静态桌面也能自动补洞（「窗口一块一块消失」的根治）。
-                    // v1.2.65 恢复登记：增量块重新全部走 UDP，可能丢，必须自愈兜底
-                    // （v1.2.64 曾对高动态帧跳过登记——那是因为它们走 TCP）。
+                    // v1.2.59：登记本帧全部脏块（含失败块，重复登记无害），1.5s/3s 后
+                    // 盲重发——UDP 丢块、发送失败、编码失败统一走这一条自愈通道。
                     EnqueueRepairs(dirty, now);
                 }
             }
@@ -842,7 +856,7 @@ public sealed class ScreenPipeline : IDisposable
     /// 现在按 MaxPacketBytes 连续装箱，所有块都发得出去。
     /// 返回（发出的包数，发出的字节数）。
     /// </summary>
-    private async Task<(int Packets, long Bytes)> SendFrameStreamingAsync(
+    private async Task<(int Packets, long Bytes, List<BlockDiffer.DirtyRect> FailedBlocks)> SendFrameStreamingAsync(
         RemoteSession session, List<BlockDiffer.DirtyRect> dirty, bool keyframe, CancellationToken ct,
         int blocksPerPacket = int.MaxValue, bool? reliable = null)
     {
@@ -853,6 +867,10 @@ public sealed class ScreenPipeline : IDisposable
         var frameW = (ushort)Math.Min(ushort.MaxValue, _source.Width);
         var frameH = (ushort)Math.Min(ushort.MaxValue, _source.Height);
         var stride = _source.Width * 4;
+
+        // v1.2.69：发送环节失败（编码失败 / 包发送失败）的块。差分器基准已在 Diff 时
+        // 推进，这些块若不返回给调用方登记 repair 自愈，静态桌面上就永久缺失。
+        var failedBlocks = new List<BlockDiffer.DirtyRect>();
 
         // 从大到小排：大块先编码先发，控制端能更早看到画面主体
         dirty.Sort((a, b) => (b.Width * b.Height).CompareTo(a.Width * a.Height));
@@ -866,10 +884,31 @@ public sealed class ScreenPipeline : IDisposable
         // 的直接来源。旧规则「只对 >8KB 的包睡 2ms」在 4KB 小包模式下形同虚设。
         long pacedBytes = 0;
 
+        // v1.2.69：单包发送。失败不再抛出（旧实现一抛，整帧剩余块全部丢失且不进
+        // repair——SendMediaAsync 内部已含「UDP 失败回落中继」的兜底，走到这里的
+        // 异常意味着两条通道都失败了）。返回 false 由调用方把包里的块登记自愈。
+        async Task<bool> SendPacketAsync(MediaPacket p)
+        {
+            try
+            {
+                await session.SendMediaAsync(p, ct, reliable: rel).ConfigureAwait(false);
+                return true;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (OperationCanceledException) { return false; }
+            catch (Exception) { return false; }
+        }
+
         foreach (var rect in dirty)
         {
             var jpeg = EncodeBlock(rect, stride);
-            if (jpeg is null) continue;
+            if (jpeg is null)
+            {
+                // v1.2.69：编码失败不再静默丢弃——旧实现 continue 后该块基准已推进，
+                // 永远不会再发，画布上就是一块永久缺失。
+                failedBlocks.Add(rect);
+                continue;
+            }
 
             var block = new MediaBlock
             {
@@ -889,20 +928,27 @@ public sealed class ScreenPipeline : IDisposable
                 (packet.EstimatedSize + 13 + block.Jpeg.Length > MediaPacket.MaxPacketBytes
                  || packet.Blocks.Count >= blocksPerPacket))
             {
-                await session.SendMediaAsync(packet, ct, reliable: rel).ConfigureAwait(false);
-                packets++;
-                bytes += packet.EstimatedSize;
-
-                // v1.2.67：字节令牌桶节奏（见 pacedBytes 注释）。关键帧走中继 TCP
-                // 可靠通道，不需要 pace。
-                if (!rel)
+                if (await SendPacketAsync(packet).ConfigureAwait(false))
                 {
-                    pacedBytes += packet.EstimatedSize;
-                    if (pacedBytes >= 8 * 1024 && packets < 512)
+                    packets++;
+                    bytes += packet.EstimatedSize;
+
+                    // v1.2.67：字节令牌桶节奏（见 pacedBytes 注释）。关键帧走中继 TCP
+                    // 可靠通道，不需要 pace。
+                    if (!rel)
                     {
-                        await Task.Delay(1, ct).ConfigureAwait(false);
-                        pacedBytes = 0;
+                        pacedBytes += packet.EstimatedSize;
+                        if (pacedBytes >= 8 * 1024 && packets < 512)
+                        {
+                            await Task.Delay(1, ct).ConfigureAwait(false);
+                            pacedBytes = 0;
+                        }
                     }
+                }
+                else
+                {
+                    foreach (var b in packet.Blocks)
+                        failedBlocks.Add(new BlockDiffer.DirtyRect(b.X, b.Y, b.Width, b.Height));
                 }
 
                 packet = NewPacket(frameW, frameH);
@@ -913,12 +959,19 @@ public sealed class ScreenPipeline : IDisposable
 
         if (packet.Blocks.Count > 0)
         {
-            await session.SendMediaAsync(packet, ct, reliable: rel).ConfigureAwait(false);
-            packets++;
-            bytes += packet.EstimatedSize;
+            if (await SendPacketAsync(packet).ConfigureAwait(false))
+            {
+                packets++;
+                bytes += packet.EstimatedSize;
+            }
+            else
+            {
+                foreach (var b in packet.Blocks)
+                    failedBlocks.Add(new BlockDiffer.DirtyRect(b.X, b.Y, b.Width, b.Height));
+            }
         }
 
-        return (packets, bytes);
+        return (packets, bytes, failedBlocks);
     }
 
     private static MediaPacket NewPacket(ushort frameW, ushort frameH) =>

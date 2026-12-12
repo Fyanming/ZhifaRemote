@@ -497,6 +497,15 @@ public partial class SessionWindow : Window
         {
             foreach (var d in decoded)
             {
+                // v1.2.69：越界块跳过而不是让 WritePixels 抛异常。被控端分辨率切换的
+                // 瞬间可能收到旧坐标的块（X/W 超出新画布），WritePixels 一抛异常，
+                // 同包剩余块全部不画（try 在 Dispatcher 层整包吞掉）——渲染层的
+                // 「静默丢弃整包」点。旧坐标块很快会被关键帧全量覆盖，跳过无害。
+                if (d.X < 0 || d.Y < 0 || d.X + d.W > _remoteWidth || d.Y + d.H > _remoteHeight)
+                {
+                    Interlocked.Increment(ref _blocksClipped);
+                    continue;
+                }
                 frame.WritePixels(new Int32Rect(d.X, d.Y, d.W, d.H), d.Pixels, d.W * 4, 0);
             }
         }
@@ -505,6 +514,9 @@ public partial class SessionWindow : Window
             frame.Unlock();
         }
     }
+
+    /// <summary>v1.2.69：渲染层因越界跳过的块数（诊断）。</summary>
+    private long _blocksClipped;
 
     private static readonly byte[] PngSignature = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
 
