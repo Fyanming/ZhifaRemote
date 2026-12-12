@@ -622,7 +622,10 @@ public sealed class UdpHoleChannel : IUdpDataChannel
         if (!IsActive || _remote is null)
             throw new InvalidOperationException("P2P 通道未激活");
         var id = Interlocked.Increment(ref _msgId);
-        foreach (var datagram in Fragmenter.Split(id, frame))
+        var chunks = Fragmenter.Split(id, frame);
+        // v1.2.71：发送直证（帧大小/分片数/目标）。排查单向链路时对照对端接收计数。
+        CoreLog.Debug($"[udp发送] {frame.Length}B → {chunks.Count} 片 → {_remote}");
+        foreach (var datagram in chunks)
         {
             await _socket.SendToAsync(datagram, SocketFlags.None, _remote, ct).ConfigureAwait(false);
             BytesSent += datagram.Length;

@@ -981,7 +981,11 @@ public sealed class RemoteSession : IAsyncDisposable
         // 只走「稳定」的 UDP：打洞刚通的头几秒，ACK 只能证明对端收得到我们，
         // 若对端入站 UDP 被防火墙拦，就是单向链路——首帧全量发出去等于进黑洞，
         // 控制端要等 30~45 秒打洞回落才看到画面。稳定期内走中继，首帧必达。
-        if (!reliable && udp is { IsStableActive: true })
+        var viaUdp = !reliable && udp is { IsStableActive: true };
+        // v1.2.71：路径直证日志。排查「画面帧消失」必须知道每帧实际走了哪条路——
+        // 调用成功 ≠ 送达，但至少能区分「没发」「发 UDP」「发中继」三种事实。
+        CoreLog.Debug($"[媒体发送] {frame.Length}B → {(viaUdp ? "UDP" : "中继")}（reliable={reliable}）");
+        if (viaUdp)
         {
             try
             {
