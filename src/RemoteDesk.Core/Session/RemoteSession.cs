@@ -399,8 +399,7 @@ public sealed class RemoteSession : IAsyncDisposable
         long lastUdp = 0, lastRelay = 0, lastDropped = 0, lastCompleted = 0;
         try
         {
-            while (State == SessionState.Active && await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
-            {
+            while (State == SessionState.Active && await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))            {
                 var udp = Interlocked.Read(ref _udpFrames);
                 var relay = Interlocked.Read(ref _relayFrames);
                 var udpCh = _udp;
@@ -412,6 +411,9 @@ public sealed class RemoteSession : IAsyncDisposable
 
                 Trace?.Invoke($"传输诊断(5s)：UDP帧 {dUdp}(累计{udp}) 中继帧 {dRelay}(累计{relay}) " +
                               $"重组完成 {dDone}(累计{completed}) 重组丢弃 {dDrop}(累计{dropped})");
+                // 同时走 Info 级：Trace 接的是 Debug 日志（受 DebugLogging 开关门控），
+                // 控制端默认不开调试日志就会把诊断静音——Info 级无门控，两端必达。
+                CoreLog.Info($"[传输诊断] 5s：UDP帧 {dUdp} 中继帧 {dRelay} 重组完成 {dDone} 重组丢弃 {dDrop}");
             }
         }
         catch (OperationCanceledException) { }
@@ -425,7 +427,9 @@ public sealed class RemoteSession : IAsyncDisposable
         Attach();
         SetState(SessionState.Handshaking);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
-        _ = TransportDiagnosticsLoopAsync(linked.Token);
+        // v1.2.68→69：诊断循环必须挂会话级 token（_lifetime），不能挂 linked——
+        // linked 在 StartAsync 返回时就被 Dispose，诊断循环一个 tick 都跑不到。
+        _ = TransportDiagnosticsLoopAsync(_lifetime.Token);
 
         try
         {
