@@ -373,11 +373,23 @@ public partial class SessionWindow : Window
 
     private async Task MediaDecodeLoopAsync()
     {
+        // v1.2.70 渲染管线诊断：验证「拖动时 UI 线程被画面绘制占满 → 本地光标预测
+        // /鼠标事件排队 → 键鼠卡」的假说。队列积压、解码耗时、等待 UI 线程的耗时、
+        // 绘制耗时四个读数每 5 秒落一条 Info 日志（无需开调试日志）。
+        var lastDiagAt = Environment.TickCount64;
+        var qLenAcc = 0L; var qLenSamples = 0L;
+        var decodeMsAcc = 0.0; var uiWaitMsAcc = 0.0; var uiDrawMsAcc = 0.0;
+        var diagPackets = 0L; var diagDecodeFail = 0L;
+
         await foreach (var packet in _mediaQueue.Reader.ReadAllAsync().ConfigureAwait(false))
         {
             if (_closed) continue;
 
+            qLenAcc += _mediaQueue.Reader.Count;
+            qLenSamples++;
+
             List<DecodedBlock> decoded;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 decoded = DecodePacket(packet);
@@ -385,8 +397,12 @@ public partial class SessionWindow : Window
             catch (Exception ex)
             {
                 AppLog.Debug("画面解码失败：" + ex.Message);
+                diagDecodeFail++;
                 continue;
             }
+            sw.Stop();
+            decodeMsAcc += sw.Elapsed.TotalMilliseconds;
+            var uiStart = Environment.TickCount64;
 
             if (decoded.Count == 0) continue;
 
@@ -397,11 +413,30 @@ public partial class SessionWindow : Window
                 await Dispatcher.InvokeAsync(() =>
                 {
                     if (_closed) return;
+                    var uiSw = System.Diagnostics.Stopwatch.StartNew();
                     try { ApplyDecoded(packet, decoded); }
                     catch (Exception ex) { AppLog.Warn("绘制画面失败", ex); }
+                    uiSw.Stop();
+                    uiDrawMsAcc += uiSw.Elapsed.TotalMilliseconds;
                 }, DispatcherPriority.Render).Task.ConfigureAwait(false);
             }
             catch (TaskCanceledException) { }
+
+            uiWaitMsAcc += Environment.TickCount64 - uiStart;
+            diagPackets++;
+
+            // 每 5 秒输出一条渲染管线诊断
+            var now = Environment.TickCount64;
+            if (now - lastDiagAt >= 5000)
+            {
+                var qAvg = qLenSamples > 0 ? qLenAcc / qLenSamples : 0;
+                var n = diagPackets > 0 ? diagPackets : 1;
+                AppLog.Info($"[渲染诊断] 5s：包 {diagPackets} 解码失败 {diagDecodeFail} 队列均值 {qAvg} " +
+                            $"解码均 {decodeMsAcc / n:0.0}ms 等UI均 {uiWaitMsAcc / n:0.0}ms 绘制均 {uiDrawMsAcc / n:0.0}ms");
+                lastDiagAt = now;
+                qLenAcc = 0; qLenSamples = 0; decodeMsAcc = 0; uiWaitMsAcc = 0;
+                uiDrawMsAcc = 0; diagPackets = 0; diagDecodeFail = 0;
+            }
         }
     }
 

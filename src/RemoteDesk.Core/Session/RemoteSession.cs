@@ -399,7 +399,16 @@ public sealed class RemoteSession : IAsyncDisposable
         long lastUdp = 0, lastRelay = 0, lastDropped = 0, lastCompleted = 0;
         try
         {
-            while (State == SessionState.Active && await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))            {
+            // v1.2.70：先等会话进入 Active。诊断循环在 StartAsync（Handshaking）时
+            // 就被 spawn——被控端 host 在空房间等访客、控制端在握手期间，State 都
+            // 不是 Active；旧实现把 State 检查放在 while 条件里，第一次求值即 false，
+            // 循环一个 tick 都没跑就退出（两端都中招，诊断从未输出过）。
+            while (State != SessionState.Active && !ct.IsCancellationRequested)
+                await Task.Delay(1000, ct).ConfigureAwait(false);
+
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                if (State != SessionState.Active) break;
                 var udp = Interlocked.Read(ref _udpFrames);
                 var relay = Interlocked.Read(ref _relayFrames);
                 var udpCh = _udp;
