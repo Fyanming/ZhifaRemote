@@ -860,6 +860,11 @@ public sealed class ScreenPipeline : IDisposable
         var packet = NewPacket(frameW, frameH);
         var packets = 0;
         long bytes = 0;
+        // v1.2.67 字节令牌桶：累计发送字节，每满 8KB 让出 1ms。8KB/ms ≈ 8MB/s 上限，
+        // 远高于画面流量（~1MB/s），但能把「一帧几十个包挤在几毫秒内发出」的瞬时
+        // 洪峰摊平——Wi-Fi AP 和接收端内核缓冲对微突发最敏感，洪峰正是成批丢包
+        // 的直接来源。旧规则「只对 >8KB 的包睡 2ms」在 4KB 小包模式下形同虚设。
+        long pacedBytes = 0;
 
         foreach (var rect in dirty)
         {
@@ -888,11 +893,17 @@ public sealed class ScreenPipeline : IDisposable
                 packets++;
                 bytes += packet.EstimatedSize;
 
-                // v1.2.65 节奏发送：大包（>8KB）之间让出 2ms，把一帧几十个包摊开，
-                // 接收端重组/解码循环不再被瞬时洪泛压垮丢分片。小包与关键帧
-                // （走 TCP）不 pace，交互延迟不受影响。
-                if (!rel && packet.EstimatedSize > 8 * 1024 && packets < 256)
-                    await Task.Delay(2, ct).ConfigureAwait(false);
+                // v1.2.67：字节令牌桶节奏（见 pacedBytes 注释）。关键帧走中继 TCP
+                // 可靠通道，不需要 pace。
+                if (!rel)
+                {
+                    pacedBytes += packet.EstimatedSize;
+                    if (pacedBytes >= 8 * 1024 && packets < 512)
+                    {
+                        await Task.Delay(1, ct).ConfigureAwait(false);
+                        pacedBytes = 0;
+                    }
+                }
 
                 packet = NewPacket(frameW, frameH);
             }

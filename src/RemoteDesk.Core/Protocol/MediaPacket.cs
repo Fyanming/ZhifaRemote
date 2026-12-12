@@ -57,8 +57,13 @@ public sealed class MediaPacket
     /// 高达 56%——这是「丢块自愈重发风暴」的放大器（重发包同样碎成 41 片再丢，
     /// 风暴永不收敛），也是 P2P 模式鼠标卡顿的主要推手。16KB ≈ 11 分片，同样
     /// 丢包率下整包死亡率 ~10%。关键帧走中继 TCP（reliable），分包变小只是多几个包。
+    ///
+    /// v1.2.67：16384 → 4096。实测 LAN P2P 直连仍每 100~200ms 成批丢 4 个包
+    /// （丢块自愈日志连刷不止）——16KB 报文要拆 ~11 个 IP 分片，任何一片丢失
+    /// 整包作废，Wi-Fi 突发场景尤甚；4KB ≈ 3 个分片，同样链路下整包死亡率
+    /// 再降一个数量级。超过 4KB 的单块 JPEG 允许单独成包（数据完整性优先）。
     /// </summary>
-    public const int MaxPacketBytes = 16384;
+    public const int MaxPacketBytes = 4096;
 
     public int EstimatedSize
     {
