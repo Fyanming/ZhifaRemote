@@ -705,6 +705,11 @@ public sealed class RemoteSession : IAsyncDisposable
             case FrameType.Media:
                 if (MediaPacket.TryDecode(frame.Payload, out var packet) && packet is not null)
                     MediaReceived?.Invoke(packet);
+                else
+                    // v1.2.72：TryDecode 失败此前完全静默——媒体帧到达但永远不渲染时
+                    // 无任何痕迹。失败必须留痕（长度 + 前几字节）才能定位格式问题。
+                    CoreLog.Debug($"[媒体] MediaPacket 解码失败 len={frame.Payload.Length} " +
+                                  $"head={Convert.ToHexString(frame.Payload.AsSpan(0, Math.Min(16, frame.Payload.Length)))}");
                 break;
 
             case FrameType.Terminal:

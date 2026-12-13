@@ -373,70 +373,99 @@ public partial class SessionWindow : Window
 
     private async Task MediaDecodeLoopAsync()
     {
-        // v1.2.70 渲染管线诊断：验证「拖动时 UI 线程被画面绘制占满 → 本地光标预测
-        // /鼠标事件排队 → 键鼠卡」的假说。队列积压、解码耗时、等待 UI 线程的耗时、
-        // 绘制耗时四个读数每 5 秒落一条 Info 日志（无需开调试日志）。
+        // v1.2.72：渲染循环重构——三处不可静默化：
+        //   1. 整个循环包 try-catch：旧实现 Task.Run 的异常被静默吞掉，循环一旦
+        //      死亡媒体就永远不渲染且无任何日志（本轮排查的核心盲区）。
+        //   2. 读包改为 5 秒超时心跳：即使队列空也输出「循环存活」，区分
+        //      「循环死了」vs「没包到达」。
+        //   3. 收到首包立即输出第一条渲染诊断（旧逻辑 5 秒计时器在包停止后永不触发）。
         var lastDiagAt = Environment.TickCount64;
-        var qLenAcc = 0L; var qLenSamples = 0L;
         var decodeMsAcc = 0.0; var uiWaitMsAcc = 0.0; var uiDrawMsAcc = 0.0;
-        var diagPackets = 0L; var diagDecodeFail = 0L;
+        var diagPackets = 0L; var diagDecodeFail = 0L; var diagTotal = 0L;
+        var firstPacketLogged = false;
 
-        await foreach (var packet in _mediaQueue.Reader.ReadAllAsync().ConfigureAwait(false))
+        try
         {
-            if (_closed) continue;
-
-            qLenAcc += _mediaQueue.Reader.Count;
-            qLenSamples++;
-
-            List<DecodedBlock> decoded;
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            try
+            while (!_closed)
             {
-                decoded = DecodePacket(packet);
-            }
-            catch (Exception ex)
-            {
-                AppLog.Debug("画面解码失败：" + ex.Message);
-                diagDecodeFail++;
-                continue;
-            }
-            sw.Stop();
-            decodeMsAcc += sw.Elapsed.TotalMilliseconds;
-            var uiStart = Environment.TickCount64;
-
-            if (decoded.Count == 0) continue;
-
-            // 串行 + 等待 UI 应用完再解下一包：保证块顺序正确，也天然形成背压，
-            // 不会因为解码比绘制快而把几十帧的像素缓冲堆在内存里。
-            try
-            {
-                await Dispatcher.InvokeAsync(() =>
+                MediaPacket packet;
+                using (var readCts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5)))
                 {
-                    if (_closed) return;
-                    var uiSw = System.Diagnostics.Stopwatch.StartNew();
-                    try { ApplyDecoded(packet, decoded); }
-                    catch (Exception ex) { AppLog.Warn("绘制画面失败", ex); }
-                    uiSw.Stop();
-                    uiDrawMsAcc += uiSw.Elapsed.TotalMilliseconds;
-                }, DispatcherPriority.Render).Task.ConfigureAwait(false);
-            }
-            catch (TaskCanceledException) { }
+                    try
+                    {
+                        packet = await _mediaQueue.Reader.ReadAsync(readCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // 5 秒无包：心跳——证明循环活着、队列空（区分「死了」vs「没包」）
+                        AppLog.Info($"[渲染诊断] 心跳：循环存活 队列空 累计包 {diagTotal} " +
+                                    $"渲染块裁剪 {Interlocked.Read(ref _blocksClipped)}");
+                        continue;
+                    }
+                }
 
-            uiWaitMsAcc += Environment.TickCount64 - uiStart;
-            diagPackets++;
+                diagTotal++;
+                if (!firstPacketLogged)
+                {
+                    // 首包立即输出：媒体链路已通到渲染层的直接证据
+                    AppLog.Info($"[渲染诊断] 收到首包 {packet.Blocks.Count} 块 帧尺寸 {packet.FrameWidth}×{packet.FrameHeight}");
+                    firstPacketLogged = true;
+                }
 
-            // 每 5 秒输出一条渲染管线诊断
-            var now = Environment.TickCount64;
-            if (now - lastDiagAt >= 5000)
-            {
-                var qAvg = qLenSamples > 0 ? qLenAcc / qLenSamples : 0;
-                var n = diagPackets > 0 ? diagPackets : 1;
-                AppLog.Info($"[渲染诊断] 5s：包 {diagPackets} 解码失败 {diagDecodeFail} 队列均值 {qAvg} " +
-                            $"解码均 {decodeMsAcc / n:0.0}ms 等UI均 {uiWaitMsAcc / n:0.0}ms 绘制均 {uiDrawMsAcc / n:0.0}ms");
-                lastDiagAt = now;
-                qLenAcc = 0; qLenSamples = 0; decodeMsAcc = 0; uiWaitMsAcc = 0;
-                uiDrawMsAcc = 0; diagPackets = 0; diagDecodeFail = 0;
+                List<DecodedBlock> decoded;
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    decoded = DecodePacket(packet);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Debug("画面解码失败：" + ex.Message);
+                    diagDecodeFail++;
+                    continue;
+                }
+                sw.Stop();
+                decodeMsAcc += sw.Elapsed.TotalMilliseconds;
+                var uiStart = Environment.TickCount64;
+
+                if (decoded.Count == 0) continue;
+
+                // 串行 + 等待 UI 应用完再解下一包：保证块顺序正确，也天然形成背压，
+                // 不会因为解码比绘制快而把几十帧的像素缓冲堆在内存里。
+                try
+                {
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        if (_closed) return;
+                        var uiSw = System.Diagnostics.Stopwatch.StartNew();
+                        try { ApplyDecoded(packet, decoded); }
+                        catch (Exception ex) { AppLog.Warn("绘制画面失败", ex); }
+                        uiSw.Stop();
+                        uiDrawMsAcc += uiSw.Elapsed.TotalMilliseconds;
+                    }, DispatcherPriority.Render).Task.ConfigureAwait(false);
+                }
+                catch (TaskCanceledException) { }
+
+                uiWaitMsAcc += Environment.TickCount64 - uiStart;
+                diagPackets++;
+
+                var now = Environment.TickCount64;
+                if (now - lastDiagAt >= 5000)
+                {
+                    var n = diagPackets > 0 ? diagPackets : 1;
+                    AppLog.Info($"[渲染诊断] 5s：包 {diagPackets} 解码失败 {diagDecodeFail} " +
+                                $"解码均 {decodeMsAcc / n:0.0}ms 等UI均 {uiWaitMsAcc / n:0.0}ms 绘制均 {uiDrawMsAcc / n:0.0}ms");
+                    lastDiagAt = now;
+                    decodeMsAcc = 0; uiWaitMsAcc = 0; uiDrawMsAcc = 0;
+                    diagPackets = 0; diagDecodeFail = 0;
+                }
             }
+        }
+        catch (Exception ex)
+        {
+            // v1.2.72：渲染循环死亡必须留痕——旧实现 Task.Run 吞异常，循环死亡后
+            // 媒体帧全部静默滞留队列，画面永远不更新且无任何日志。
+            AppLog.Error("渲染循环崩溃（媒体渲染将停止）", ex);
         }
     }
 
